@@ -78,6 +78,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// A prefix reduction over a column's ordered values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CumulativeOp {
+    Sum,
+    Product,
+    Min,
+    Max,
+}
+
 const STRIDED_VIEW_MIN_LEN: usize = 1024;
 
 /// Whether every row `start + i * step`, `i in 0..len`, of an affine
@@ -16918,6 +16927,70 @@ impl Column {
         )
     }
 
+    /// Accumulate a nullable floating column without deriving its mask from
+    /// NaN payloads. A present NaN poisons subsequent numeric results; only
+    /// a masked input is skipped (or masks the suffix with `skipna=false`).
+    /// Float32 rounds every partial result, as numpy's accumulation does.
+    #[must_use]
+    pub fn masked_float_cumulative(&self, op: CumulativeOp, skipna: bool) -> Option<Self> {
+        let (data, validity) = self.as_masked_f64_slice()?;
+        let identity = match op {
+            CumulativeOp::Sum => 0.0,
+            CumulativeOp::Product => 1.0,
+            CumulativeOp::Min => f64::INFINITY,
+            CumulativeOp::Max => f64::NEG_INFINITY,
+        };
+        let single_precision = self.width() == Some(NumericWidth::Float32);
+        let mut out = Vec::with_capacity(data.len());
+        let mut out_validity = validity.clone();
+        let mut running = identity;
+        let mut missing_seen = false;
+        for (row, &datum) in data.iter().enumerate() {
+            let present = validity.get(row);
+            missing_seen |= !present;
+            if !skipna && missing_seen {
+                out_validity.set(row, false);
+            }
+            let value = if present { datum } else { identity };
+            // numpy starts with the first input, not identity + input:
+            // adding +0 to an initial -0 would erase its sign.
+            running = if row == 0 {
+                value
+            } else {
+                match op {
+                    CumulativeOp::Sum => running + value,
+                    CumulativeOp::Product => running * value,
+                    // Rust's f64::{min,max} ignore NaN. numpy's prefix
+                    // extrema propagate it and choose the latter tied zero.
+                    CumulativeOp::Min if running.is_nan() || value.is_nan() => f64::NAN,
+                    CumulativeOp::Max if running.is_nan() || value.is_nan() => f64::NAN,
+                    CumulativeOp::Min => {
+                        if running < value {
+                            running
+                        } else {
+                            value
+                        }
+                    }
+                    CumulativeOp::Max => {
+                        if running > value {
+                            running
+                        } else {
+                            value
+                        }
+                    }
+                }
+            };
+            if single_precision {
+                running = NumericWidth::round_f32(running);
+            }
+            out.push(running);
+        }
+        Some(
+            Self::from_nullable_f64_values_with_validity(out, out_validity)
+                .keeping_dtype_of(self),
+        )
+    }
+
     /// Select from a masked float column without re-inferring missingness
     /// from the selected payloads. A computed NaN is a value; only its
     /// source's validity bit decides whether the selected row is NA.
@@ -27113,6 +27186,9 @@ impl Column {
     /// Float64 (matching the numeric accumulator type used in
     /// nancumsum).
     pub fn cumsum(&self) -> Result<Self, ColumnError> {
+        if let Some(out) = self.masked_float_cumulative(CumulativeOp::Sum, true) {
+            return Ok(out);
+        }
         // Typed prefix scan: an all-valid Float64 column scans its contiguous
         // buffer, no Scalar materialization in or out. Bit-identical to
         // nancumsum's Float64 arm — the same `running += x` left-fold seeded at
@@ -27165,6 +27241,9 @@ impl Column {
 
     /// Cumulative product, null-propagating per fp-types::nancumprod.
     pub fn cumprod(&self) -> Result<Self, ColumnError> {
+        if let Some(out) = self.masked_float_cumulative(CumulativeOp::Product, true) {
+            return Ok(out);
+        }
         // Typed prefix scan (see cumsum): nancumprod seeds `running` at 1.0.
         if let Some(data) = self.as_f64_slice() {
             let mut running = 1.0_f64;
@@ -27200,6 +27279,9 @@ impl Column {
 
     /// Cumulative maximum, null-propagating per fp-types::nancummax.
     pub fn cummax(&self) -> Result<Self, ColumnError> {
+        if let Some(out) = self.masked_float_cumulative(CumulativeOp::Max, true) {
+            return Ok(out);
+        }
         // Typed running maximum: nancummax takes the first non-missing value
         // then `prev.max(x)` (std f64::max semantics) — reproduced over the
         // contiguous buffer for an all-valid Float64 column.
@@ -27252,6 +27334,9 @@ impl Column {
 
     /// Cumulative minimum, null-propagating per fp-types::nancummin.
     pub fn cummin(&self) -> Result<Self, ColumnError> {
+        if let Some(out) = self.masked_float_cumulative(CumulativeOp::Min, true) {
+            return Ok(out);
+        }
         // Typed running minimum (see cummax).
         if let Some(data) = self.as_f64_slice() {
             if let Some((&first, rest)) = data.split_first() {
@@ -79196,7 +79281,7 @@ mod object_distinct_7v4wf {
 mod nullable_float_present_nan_6f379 {
     use fp_types::{DType, NullKind, NumericWidth, Scalar};
 
-    use super::{ArithmeticOp, Column, ComparisonOp, ValidityMask};
+    use super::{ArithmeticOp, Column, ComparisonOp, CumulativeOp, ValidityMask};
 
     fn input() -> Column {
         Column::new(
@@ -79223,6 +79308,139 @@ mod nullable_float_present_nan_6f379 {
 
     fn assert_nan(value: &Scalar) {
         assert!(matches!(value, Scalar::Float64(number) if number.is_nan()));
+    }
+
+    #[test]
+    fn nullable_cumulative_nan_values_and_missing_masks_are_independent() {
+        // pandas 2.2.3 FloatingArray: the valid NaN at row 1 poisons every
+        // later number, while only the NA at row 2 affects the mask.
+        let source = Column::from_nullable_f64_values_with_validity(
+            vec![2.0, f64::NAN, 123.0, 3.0, 4.0],
+            ValidityMask::from_words(vec![0b11011], 5),
+        );
+        for op in [
+            CumulativeOp::Sum,
+            CumulativeOp::Product,
+            CumulativeOp::Min,
+            CumulativeOp::Max,
+        ] {
+            for skipna in [true, false] {
+                let result = source.masked_float_cumulative(op, skipna).unwrap();
+                assert_eq!(result.dtype(), DType::Float64Nullable);
+                assert!(!source.scalar_cache_is_materialized());
+                assert!(!result.scalar_cache_is_materialized());
+                let expected = if skipna {
+                    [true, true, false, true, true]
+                } else {
+                    [true, true, false, false, false]
+                };
+                assert_validity(&result, &expected);
+                let (data, _) = result.as_masked_f64_slice().unwrap();
+                assert_eq!(data[0], 2.0);
+                for row in [1, 3, 4] {
+                    assert!(data[row].is_nan(), "{op:?}, row {row}");
+                }
+            }
+        }
+        for result in [
+            source.cumsum().unwrap(),
+            source.cumprod().unwrap(),
+            source.cummin().unwrap(),
+            source.cummax().unwrap(),
+        ] {
+            assert_eq!(result.dtype(), DType::Float64Nullable);
+            assert_validity(&result, &[true, true, false, true, true]);
+            assert_nan(&result.values()[1]);
+            assert_nan(&result.values()[3]);
+        }
+
+        let plain = Column::from_f64_values(vec![2.0, f64::NAN, 3.0]);
+        assert_eq!(plain.cumsum().unwrap().values()[2], Scalar::Float64(5.0));
+        assert!(
+            plain
+                .masked_float_cumulative(CumulativeOp::Sum, true)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn nullable_cumulative_skips_masked_payloads_and_keeps_created_nans() {
+        let source = Column::from_nullable_f64_values_with_validity(
+            vec![2.0, f64::NAN, 3.0, 4.0],
+            ValidityMask::from_words(vec![0b1101], 4),
+        );
+        for (op, expected) in [
+            (CumulativeOp::Sum, [2.0, 0.0, 5.0, 9.0]),
+            (CumulativeOp::Product, [2.0, 0.0, 6.0, 24.0]),
+            (CumulativeOp::Min, [2.0, 0.0, 2.0, 2.0]),
+            (CumulativeOp::Max, [2.0, 0.0, 3.0, 4.0]),
+        ] {
+            let result = source.masked_float_cumulative(op, true).unwrap();
+            assert_validity(&result, &[true, false, true, true]);
+            let (data, _) = result.as_masked_f64_slice().unwrap();
+            for row in [0, 2, 3] {
+                assert_eq!(data[row], expected[row], "{op:?}, row {row}");
+            }
+            let poisoned = source.masked_float_cumulative(op, false).unwrap();
+            assert_validity(&poisoned, &[true, false, false, false]);
+        }
+        for (op, values) in [
+            (CumulativeOp::Sum, vec![f64::INFINITY, f64::NEG_INFINITY, 1.0]),
+            (CumulativeOp::Product, vec![f64::INFINITY, 0.0, 2.0]),
+        ] {
+            let source = Column::from_nullable_f64_values_with_validity(
+                values,
+                ValidityMask::all_valid(3),
+            );
+            let result = source.masked_float_cumulative(op, true).unwrap();
+            assert_validity(&result, &[true; 3]);
+            assert_nan(&result.values()[1]);
+            assert_nan(&result.values()[2]);
+        }
+    }
+
+    #[test]
+    fn nullable_cumulative_preserves_float_width_empty_dtype_and_signed_zero() {
+        let zeros = Column::from_nullable_f64_values_with_validity(
+            vec![-0.0, 0.0, -0.0],
+            ValidityMask::all_valid(3),
+        );
+        for (op, expected_signs) in [
+            (CumulativeOp::Sum, [true, false, false]),
+            (CumulativeOp::Product, [true, true, false]),
+            (CumulativeOp::Min, [true, false, true]),
+            (CumulativeOp::Max, [true, false, true]),
+        ] {
+            let result = zeros.masked_float_cumulative(op, true).unwrap();
+            let (data, _) = result.as_masked_f64_slice().unwrap();
+            assert_eq!(
+                data.iter()
+                    .map(|value| value.is_sign_negative())
+                    .collect::<Vec<_>>(),
+                expected_signs,
+                "{op:?}"
+            );
+            let empty = Column::from_nullable_f64_values_with_validity(
+                Vec::new(),
+                ValidityMask::all_valid(0),
+            )
+            .with_width_unchecked(NumericWidth::Float32);
+            let result = empty.masked_float_cumulative(op, false).unwrap();
+            assert!(result.is_empty());
+            assert_eq!(result.dtype(), DType::Float64Nullable);
+            assert_eq!(result.width(), Some(NumericWidth::Float32));
+        }
+        let single = Column::from_nullable_f64_values_with_validity(
+            vec![16_777_216.0, 1.0, -16_777_216.0],
+            ValidityMask::all_valid(3),
+        )
+        .with_width_unchecked(NumericWidth::Float32);
+        let summed = single.cumsum().unwrap();
+        assert_eq!(summed.width(), Some(NumericWidth::Float32));
+        assert_eq!(
+            summed.as_masked_f64_slice().unwrap().0,
+            &[16_777_216.0, 16_777_216.0, 0.0]
+        );
     }
 
     #[test]
