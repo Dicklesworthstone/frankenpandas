@@ -50415,7 +50415,7 @@ fn dense_groupby_diff_f64_by_key(
             let v = vals[row];
             if seen[off] != 0 {
                 out[row] = v - last[off];
-                words[row / 64] |= 1u64 << (row % 64);
+                words[row / 64] |= u64::from(!out[row].is_nan()) << (row % 64);
             } else {
                 seen[off] = 1;
             }
@@ -50478,7 +50478,7 @@ fn dense_groupby_diff_f64(
         let (slot, filled) = ring.step(gid_per_row[row]);
         if filled {
             out[row] = v - hist[slot];
-            words[row / 64] |= 1u64 << (row % 64);
+            words[row / 64] |= u64::from(!out[row].is_nan()) << (row % 64);
         }
         hist[slot] = v;
     }
@@ -50641,9 +50641,8 @@ fn dense_groupby_shift_nan_f64_ring_by_key(
     (out, marks.finish(n))
 }
 
-/// [`dense_groupby_shift_nan_f64_ring_by_key`]'s `diff(periods)`: a row is
-/// present when it and the row `periods` back in its group both are (an
-/// inf - inf stays a present NaN, as the generic diff makes it).
+/// [`dense_groupby_shift_nan_f64_ring_by_key`]'s `diff(periods)` for ordinary
+/// float64. A NaN difference, including infinity minus itself, is missing.
 #[inline(never)]
 fn dense_groupby_diff_nan_f64_ring_by_key(
     keys: &[i64],
@@ -50666,8 +50665,9 @@ fn dense_groupby_diff_nan_f64_ring_by_key(
             cursors[off] = if at + 1 == periods { 0 } else { at + 1 };
             let held = std::mem::replace(&mut hist[off * periods + at], value);
             let present = !held.is_nan() && !value.is_nan();
-            marks.mark(row, present);
-            if present { value - held } else { 0.0 }
+            let difference = value - held;
+            marks.mark(row, !difference.is_nan());
+            if present { difference } else { 0.0 }
         })
         .collect();
     (out, marks.finish(n))
@@ -50838,8 +50838,8 @@ fn dense_groupby_shift_nullable_i64(
 
 /// NULLABLE-aware key-offset dense groupby `diff(periods)` over a Float64 column
 /// with validity. Sister of [`dense_groupby_diff_f64_by_key`] but POSITIONAL and
-/// NaN-propagating: `out = v - v_{periods-back}`, valid iff BOTH the current slot
-/// and the `periods`-back slot are present (the all-valid path gates on
+/// NaN-propagating: `out = v - v_{periods-back}`, valid iff both inputs are
+/// present and the difference is not NaN (the all-valid path gates on
 /// `as_f64_slice`, so a nullable column fell to the generic Scalar gather —
 /// grouped diff on 20%-null f64 was ~17x slower than pandas). Bit-identical to the
 /// generic `value.is_missing() || previous.is_missing() -> NaN; else cur - prev`.
@@ -50863,7 +50863,7 @@ fn dense_groupby_diff_nullable_f64_by_key(
         let (slot, filled) = ring.step(off);
         if filled && cur_valid && hist_valid[slot] {
             out[row] = data[row] - hist[slot];
-            words[row / 64] |= 1u64 << (row % 64);
+            words[row / 64] |= u64::from(!out[row].is_nan()) << (row % 64);
         }
         hist[slot] = data[row];
         hist_valid[slot] = cur_valid;
@@ -50891,7 +50891,7 @@ fn dense_groupby_diff_nullable_f64(
         let (slot, filled) = ring.step(gid_per_row[row]);
         if filled && cur_valid && hist_valid[slot] {
             out[row] = data[row] - hist[slot];
-            words[row / 64] |= 1u64 << (row % 64);
+            words[row / 64] |= u64::from(!out[row].is_nan()) << (row % 64);
         }
         hist[slot] = data[row];
         hist_valid[slot] = cur_valid;
@@ -52146,6 +52146,49 @@ fn categorical_code_groups(codes: &[i32], categories: &[Scalar]) -> (Vec<usize>,
 
 const OHLC_STATS: [&str; 4] = ["open", "high", "low", "close"];
 
+/// A masked float skips only rows whose validity bit is clear. A present
+/// NaN can be the first or last price. Ordered comparisons with it are
+/// false, just as in pandas' group_ohlc, so a first NaN stays high and low.
+fn masked_float_ohlc<'a>(
+    source: &Column,
+    groups: impl ExactSizeIterator<Item = &'a [usize]>,
+    price_at: impl Fn(usize) -> f64,
+) -> [Column; 4] {
+    let mut prices: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::with_capacity(groups.len()));
+    let mut validity = fp_columnar::ValidityMask::all_valid(groups.len());
+    let source_validity = source.validity();
+    for (group, rows) in groups.enumerate() {
+        let mut present = rows
+            .iter()
+            .copied()
+            .filter(|&row| source_validity.get(row))
+            .map(&price_at);
+        let result = if let Some(open) = present.next() {
+            let (mut high, mut low, mut close) = (open, open, open);
+            for value in present {
+                if value > high {
+                    high = value;
+                }
+                if value < low {
+                    low = value;
+                }
+                close = value;
+            }
+            [open, high, low, close]
+        } else {
+            validity.set(group, false);
+            [f64::NAN; 4]
+        };
+        for (out, price) in prices.iter_mut().zip(result) {
+            out.push(price);
+        }
+    }
+    prices.map(|data| {
+        Column::from_nullable_f64_values_with_validity(data, validity.clone())
+            .keeping_dtype_of(source)
+    })
+}
+
 /// OHLC selects original cells. Compare them in their source dtype so
 /// adjacent masked integers above 2^53 stay distinct. With ties, pandas
 /// keeps the first extreme, including the sign of floating-point zero.
@@ -52154,6 +52197,15 @@ fn grouped_ohlc_columns<'a>(
     groups: impl ExactSizeIterator<Item = &'a [usize]>,
 ) -> Result<[Column; 4], FrameError> {
     let dtype = source.dtype();
+    if dtype == DType::Float64Nullable {
+        if let Some((data, _)) = source.as_masked_f64_slice() {
+            return Ok(masked_float_ohlc(source, groups, |row| data[row]));
+        }
+        let values = source.values();
+        return Ok(masked_float_ohlc(source, groups, |row| {
+            values[row].as_f64().unwrap_or(f64::NAN)
+        }));
+    }
     // A NumPy int column with holes in the Rust constructor convention is
     // float64 in pandas. An explicitly nullable Int64 retains its dtype.
     let float_result = dtype == DType::Float64
@@ -52161,15 +52213,10 @@ fn grouped_ohlc_columns<'a>(
         || !(dtype.is_numeric() || dtype.is_bool());
     let values = source.values();
     let mut prices: [Vec<Scalar>; 4] = std::array::from_fn(|_| Vec::with_capacity(groups.len()));
-    let mask = source.as_masked_f64_slice().map(|(_, mask)| mask);
     for rows in groups {
         let mut present = rows.iter().filter_map(|&row| {
             let value = &values[row];
-            let valid = match mask {
-                Some(mask) => mask.get(row),
-                None => !value.is_missing(),
-            };
-            (valid && (value.is_numeric() || value.is_bool())).then_some(value)
+            (!value.is_missing() && (value.is_numeric() || value.is_bool())).then_some(value)
         });
         if let Some(open) = present.next() {
             let (mut high, mut low, mut close) = (open, open, open);
@@ -52185,8 +52232,6 @@ fn grouped_ohlc_columns<'a>(
             for (out, value) in prices.iter_mut().zip([open, high, low, close]) {
                 out.push(if float_result {
                     Scalar::Float64(value.to_f64().map_err(ColumnError::from)?)
-                } else if value.is_missing() {
-                    Scalar::Null(NullKind::Null)
                 } else {
                     value.clone()
                 });
@@ -57846,7 +57891,7 @@ impl SeriesGroupBy<'_> {
         // as_f64_slice (no missing), so a nullable column fell to the generic
         // per-group Scalar gather (grouped diff on 20%-null f64 was ~17x slower
         // than pandas). Positional, NaN-propagating: out = v - v_{periods-back},
-        // valid iff both endpoints present. Bit-identical to the generic path.
+        // valid when both endpoints are present and their difference is not NaN.
         if periods >= 1
             && !self.column_is_timedelta()
             && let Some((data, validity)) = self.series.column.as_f64_slice_with_validity()
@@ -130796,7 +130841,8 @@ mod tests {
     use fp_index::{AlignMode, Index};
     use fp_runtime::{EvidenceLedger, RuntimePolicy};
     use fp_types::{
-        DType, Interval, IntervalClosed, NullKind, Period, PeriodFreq, Scalar, Timedelta,
+        DType, Interval, IntervalClosed, NullKind, NumericWidth, Period, PeriodFreq, Scalar,
+        Timedelta,
     };
     use serde_json::Value;
 
@@ -130804,7 +130850,7 @@ mod tests {
     use super::LazyDataFrameColumns;
     use super::{
         CsvQuoting, DataFrame, DataFrameColumnInput, DataFrameCsvReadOptions,
-        DataFrameDictAxisLabels, DropNaHow, DuplicateKeep, FrameError, IndexLabel,
+        DataFrameDictAxisLabels, DropNaHow, DuplicateKeep, FrameError, IndexLabel, OHLC_STATS,
         SORTED_UNIQUE_UNION_FINGERPRINT_CACHE, SORTED_UNIQUE_UNION_FINGERPRINT_CACHE_MAX, Series,
         SortedUniqueUnionFingerprintKey, ToNumericErrors, ToNumericOptions, TzAmbiguousPolicy,
         TzLocalizeOptions, TzNonexistentPolicy, align_union, align_union_duplicate_aware,
@@ -195423,6 +195469,49 @@ mod tests {
     }
 
     #[test]
+    fn groupby_ohlc_retains_present_nan_payload_and_mask() -> Result<(), FrameError> {
+        let first_nan = f64::from_bits(0x7ff8_0000_0000_0001);
+        let last_nan = f64::from_bits(0x7ff8_0000_0000_0009);
+        let data = vec![
+            first_nan, 2.0, last_nan, 999.0, 3.0, first_nan, 1.0, 3.0, 1.0, last_nan, -0.0, 0.0,
+        ];
+        let mut validity = ValidityMask::all_valid(data.len());
+        validity.set(3, false);
+        let prices = Column::from_nullable_f64_values_with_validity(data, validity);
+        let keys = [0, 0, 0, 1, 2, 2, 2, 3, 3, 3, 4, 4]
+            .into_iter()
+            .map(Scalar::Int64)
+            .collect();
+        let df =
+            DataFrame::from_dict(&["k"], vec![("k", keys)])?.with_column("v", prices.clone())?;
+        let by = Series::new("k", df.index().clone(), df.columns()["k"].clone())?;
+        let series = Series::new("v", df.index().clone(), prices)?;
+        let flat = series.groupby(&by)?.ohlc()?;
+        let frame = df.groupby(&["k"])?.ohlc()?;
+        let expected = [
+            [first_nan, f64::NAN, 3.0, 3.0, -0.0],
+            [first_nan, f64::NAN, 3.0, 3.0, -0.0],
+            [first_nan, f64::NAN, 1.0, 1.0, -0.0],
+            [last_nan, f64::NAN, 1.0, last_nan, 0.0],
+        ];
+        for (stat, expected) in OHLC_STATS.into_iter().zip(expected) {
+            for column in [
+                &flat.columns()[stat],
+                &frame.columns()[format!("v_{stat}").as_str()],
+            ] {
+                assert_eq!(column.dtype(), DType::Float64Nullable);
+                let (values, validity) = column.as_masked_f64_slice().expect("masked float OHLC");
+                assert_eq!(values.len(), expected.len());
+                for (i, (value, want)) in values.iter().zip(expected).enumerate() {
+                    assert_eq!(validity.get(i), i != 1, "{stat} group {i} validity");
+                    assert_eq!(value.to_bits(), want.to_bits(), "{stat} group {i} payload");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn groupby_corr_inner_level_is_unnamed_c90rr() {
         // MEASURED, live pandas 2.2.3: df.groupby('k').corr().index.names is
         // ['k', None] (fp named the inner level 'index').
@@ -210856,30 +210945,16 @@ mod tests {
         assert_eq!(ohlc.columns()["high"].values()[0], Scalar::Float64(15.0));
         assert_eq!(ohlc.columns()["low"].values()[0], Scalar::Float64(8.0));
         assert_eq!(ohlc.columns()["close"].values()[0], Scalar::Float64(8.0));
-        assert!(
-            ohlc.columns()["open"].values()[1]
-                .to_f64()
-                .expect("open should be numeric NaN")
-                .is_nan()
-        );
-        assert!(
-            ohlc.columns()["high"].values()[1]
-                .to_f64()
-                .expect("high should be numeric NaN")
-                .is_nan()
-        );
-        assert!(
-            ohlc.columns()["low"].values()[1]
-                .to_f64()
-                .expect("low should be numeric NaN")
-                .is_nan()
-        );
-        assert!(
-            ohlc.columns()["close"].values()[1]
-                .to_f64()
-                .expect("close should be numeric NaN")
-                .is_nan()
-        );
+        for stat in OHLC_STATS {
+            let column = &ohlc.columns()[stat];
+            assert_eq!(column.dtype(), DType::Float64);
+            assert_eq!(column.values()[1], Scalar::Null(NullKind::NaN));
+            let (values, validity) = column
+                .as_f64_slice_with_validity()
+                .expect("plain float OHLC");
+            assert!(!validity.get(1), "{stat} all-missing group");
+            assert!(values[1].is_nan(), "{stat} all-missing group payload");
+        }
         assert_eq!(ohlc.columns()["open"].values()[2], Scalar::Float64(3.0));
         assert_eq!(ohlc.columns()["high"].values()[2], Scalar::Float64(3.0));
         assert_eq!(ohlc.columns()["low"].values()[2], Scalar::Float64(1.0));
@@ -253724,8 +253799,8 @@ mod test_select_columns_perf_76e1fd {
     fn nan_ring_kernels_equal_the_validity_rings_knu1r() {
         // Over a column missing exactly at its NaN, the NaN-ring shift / diff
         // equal the validity-carrying ring kernels datum for datum and bit for
-        // bit, keys offset from a nonzero min, periods 1 - 5, an inf - inf a
-        // present NaN (br-frankenpandas-knu1r).
+        // bit, with keys offset from a nonzero min, periods 1 - 5, and NaN
+        // differences from equal infinities (br-frankenpandas-knu1r).
         let n = 500_usize;
         let keys: Vec<i64> = (0..n).map(|i| 40 + ((i * 7 + i / 11) % 9) as i64).collect();
         let data: Vec<f64> = (0..n)
@@ -253779,7 +253854,8 @@ mod test_select_columns_perf_76e1fd {
         // SeriesGroupBy + DataFrameGroupBy dense diff(periods) must equal a
         // per-group, row-order windowed-difference reference, with the first
         // `periods` rows of each group missing. Covers periods 1 and 2, a group
-        // smaller than periods (all-null), and an inf (inf-inf == NaN valid).
+        // smaller than periods (all-null), and infinity minus itself. Its
+        // computed NaN, like a gap, is missing in ordinary pandas float64.
         let keys: Vec<i64> = vec![0, 1, 0, 2, 1, 0, 2, 0, 1, 0];
         let v0: Vec<f64> = vec![
             1.0,
@@ -253814,10 +253890,18 @@ mod test_select_columns_perf_76e1fd {
                 .collect()
         };
         let check = |col: &Column, want: &[Option<u64>], ctx: &str| {
+            assert_eq!(col.dtype(), DType::Float64);
+            let (data, validity) = col.as_f64_slice_with_validity().unwrap();
             let vals = col.values();
             for (i, w) in want.iter().enumerate() {
+                let present = w.is_some_and(|bits| !f64::from_bits(bits).is_nan());
+                assert_eq!(validity.get(i), present, "{ctx} row {i} validity");
                 match w {
                     None => assert!(vals[i].is_missing(), "{ctx} row {i} expected missing"),
+                    Some(bits) if !present => {
+                        assert_eq!(data[i].to_bits(), *bits, "{ctx} row {i} NaN bits");
+                        assert!(vals[i].is_missing(), "{ctx} row {i} expected missing");
+                    }
                     Some(bits) => match &vals[i] {
                         Scalar::Float64(f) => {
                             assert_eq!(f.to_bits(), *bits, "{ctx} row {i}")
@@ -253847,11 +253931,20 @@ mod test_select_columns_perf_76e1fd {
                 .unwrap()
                 .diff(i64::try_from(periods).unwrap())
                 .unwrap();
-            check(
-                &got.column,
-                &reference(&v0, periods),
-                &format!("series p={periods}"),
+            let want = reference(&v0, periods);
+            let missing: Vec<_> = want
+                .iter()
+                .map(|bits| Scalar::Bool(bits.is_none_or(|bits| f64::from_bits(bits).is_nan())))
+                .collect();
+            assert_eq!(got.isna().unwrap().values(), missing.as_slice());
+            assert_eq!(
+                got.count(),
+                missing
+                    .iter()
+                    .filter(|v| matches!(v, Scalar::Bool(false)))
+                    .count()
             );
+            check(&got.column, &want, &format!("series p={periods}"));
         }
 
         let mut map = BTreeMap::new();

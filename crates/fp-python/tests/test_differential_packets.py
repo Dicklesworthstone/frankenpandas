@@ -46671,6 +46671,56 @@ def test_diff_keeps_masked_width_and_present_nan(dtype, values, periods):
                 _nullable_ufunc_6f379_scalar_equal(got, want)
 
 
+@pytest.mark.skipif(fpd is None, reason="frankenpandas not installed")
+@pytest.mark.parametrize("frame", [False, True])
+@pytest.mark.parametrize("dtype", ["Float32", "Float64", "Int64"])
+def test_grouped_ohlc_preserves_source_values_and_validity(frame, dtype):
+    def run(m):
+        keys = ["first"] * 3 + ["middle"] * 3 + ["last"] * 3 + ["missing"] * 2 + ["zeros"] * 2
+        if dtype == "Int64":
+            base = 2**53
+            values = [base + 2, base + 3, base + 1] * 3 + [None, None, 0, 0]
+            prices = m.Series(values, dtype=dtype)
+        else:
+            values = [-1, 4, 9, 4, -1, 9, 4, 9, -1, None, None, -0.0, 0.0]
+            with np.errstate(invalid="ignore"):
+                prices = np.sqrt(m.Series(values, dtype=dtype))
+        grouped = m.DataFrame({"key": keys, "price": prices}).groupby("key")
+        return (grouped if frame else grouped["price"]).ohlc()
+
+    actual, expected = run(fpd), run(pd)
+    assert actual.columns.tolist() == expected.columns.tolist()
+    assert actual.index.tolist() == expected.index.tolist()
+    for i in range(expected.shape[1]):
+        got, want = actual.iloc[:, i], expected.iloc[:, i]
+        assert str(got.dtype) == str(want.dtype)
+        assert got.isna().tolist() == want.isna().tolist()
+        for value, reference in zip(got.tolist(), want.tolist()):
+            _nullable_ufunc_6f379_scalar_equal(value, reference)
+            if reference is not pd.NA and reference == 0:
+                assert np.signbit(value) == np.signbit(reference)
+
+
+@pytest.mark.skipif(fpd is None, reason="frankenpandas not installed")
+@pytest.mark.parametrize("keys", ["g", ["g", "h"]])
+@pytest.mark.parametrize("dtype", ["float64", "Float64"])
+@pytest.mark.parametrize("periods", [-1, 0, 1, 2])
+def test_grouped_diff_infinite_operands_agree_on_missingness(keys, dtype, periods):
+    def run(m):
+        values = m.Series([np.inf, np.inf, 1., np.inf, np.inf, -np.inf, None], dtype=dtype)
+        frame = m.DataFrame({"g": [1, 1, 1, 1, 0, 0, 0], "h": ["k"] * 7, "v": values})
+        grouped = frame.groupby(keys)
+        return grouped["v"].diff(periods), grouped[["v"]].diff(periods)["v"]
+
+    with np.errstate(invalid="ignore"):
+        for actual, expected in zip(run(fpd), run(pd)):
+            assert str(actual.dtype) == str(expected.dtype)
+            assert actual.isna().tolist() == expected.isna().tolist()
+            assert actual.count() == expected.count()
+            for got, want in zip(actual.tolist(), expected.tolist()):
+                _nullable_ufunc_6f379_scalar_equal(got, want)
+
+
 def _nullable_ufunc_6f379_source(m: Any, dtype: str, shape: str) -> Any:
     if shape == "empty":
         values = []
