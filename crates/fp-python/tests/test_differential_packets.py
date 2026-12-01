@@ -34401,13 +34401,31 @@ def test_frame_concat_of_object_columns_like_pandas_7v4wf(case: str) -> None:
     assert run(fpd) == run(pd)
 
 
-# Still open on br-frankenpandas-7v4wf: Python's equality folds 1, 1.0 and
-# True together in an object column's unique / value_counts (pandas [1]).
+# Python object equality groups equal ints, floats and bools, while preserving
+# the first representative's type and distinguishing None from NaN.
 @pytest.mark.skipif(fpd is None, reason="frankenpandas not installed")
-@pytest.mark.xfail(strict=True, reason="object dedup by Python equality (7v4wf)")
-def test_object_unique_folds_equal_numbers_like_pandas_7v4wf() -> None:
+@pytest.mark.parametrize(
+    "values",
+    [
+        [True, 1, 1.0, 2, None, float("nan"), None, float("nan")],
+        [-0.0, False, 0, 2.5, "0"],
+        [2**53 + 1, float(2**53), 2**53, True],
+    ],
+)
+def test_object_unique_folds_equal_numbers_like_pandas_7v4wf(values: list[Any]) -> None:
     def run(m: Any) -> Any:
-        return [repr(x) for x in m.Series([1, 1.0, True, 2], dtype=object).unique()]
+        s = m.Series(values, dtype=object, name="key")
+        unique = s.unique()
+        result = [str(unique.dtype), [repr(x) for x in unique.tolist()]]
+        for keep in ("first", "last", False):
+            result.append(s.duplicated(keep=keep).tolist())
+            result.append(_7v4wfna_show(s.drop_duplicates(keep=keep)))
+        for dropna in (True, False):
+            result.append(s.nunique(dropna=dropna))
+            for sort, ascending, normalize in [(False, False, False), (True, True, True)]:
+                counts = s.value_counts(dropna=dropna, sort=sort, ascending=ascending, normalize=normalize)
+                result.append((_7v4wfna_show(counts), counts.name, counts.index.name, str(counts.index.dtype)))
+        return result
 
     assert run(fpd) == run(pd)
 

@@ -8442,6 +8442,32 @@ fn is_object_column(column: &Column) -> bool {
     matches!(column.dtype(), DType::Utf8 | DType::Null) && !column.is_pandas_string()
 }
 
+/// Mixed Python object cells need the column's object-equality kernels:
+/// an int, float and bool can be equal. Homogeneous text keeps its byte kernels.
+fn uses_object_distinct_keys(column: &Column) -> bool {
+    column.dtype() == DType::Utf8
+        && !column.is_pandas_string()
+        && column.categorical().is_none()
+        && column.as_utf8_window().is_none()
+        && column.as_nullable_utf8_contiguous().is_none()
+}
+
+fn series_duplicate_mask(series: &Series, keep: DuplicateKeep) -> PyResult<Series> {
+    if !uses_object_distinct_keys(series.column()) {
+        return series.duplicated_keep(keep).map_err(frame_error_to_py);
+    }
+    let policy = match keep {
+        DuplicateKeep::First => "first",
+        DuplicateKeep::Last => "last",
+        DuplicateKeep::None => "false",
+    };
+    let flags = series
+        .column()
+        .duplicated_keep(policy)
+        .map_err(column_error_to_py)?;
+    Series::new(series.name(), series.index().clone(), flags).map_err(frame_error_to_py)
+}
+
 /// An object column's sum / prod as pandas answers it through Python's
 /// arithmetic: `result` (its numbers' reduction) as a Python number, and
 /// over no values the op's `identity` - NaN when `min_count` asks for more
@@ -38952,6 +38978,12 @@ impl PySeries {
     /// Return the number of distinct non-missing values.
     #[pyo3(signature = (dropna=true))]
     fn nunique(&self, dropna: bool) -> usize {
+        let column = self.inner.column();
+        if uses_object_distinct_keys(column)
+            && let Scalar::Int64(count) = column.nunique_with_dropna(dropna)
+        {
+            return count as usize;
+        }
         self.inner.nunique_with_dropna(dropna)
     }
 
@@ -39145,6 +39177,21 @@ impl PySeries {
             } else {
                 counts
             }
+        } else if uses_object_distinct_keys(counted.column()) {
+            let (distinct, counts) = counted
+                .column()
+                .value_counts_with_options(normalize, sort, ascending, dropna)
+                .map_err(column_error_to_py)?;
+            let labels = distinct
+                .values()
+                .iter()
+                .map(scalar_to_index_label_converter)
+                .collect();
+            let index = Index::new(labels)
+                .with_declared_dtype(Some(fp_index::DeclaredDtype::Object))
+                .rename_index((!counted.name().is_empty()).then_some(counted.name()));
+            let name = if normalize { "proportion" } else { "count" };
+            Series::new(name, index, counts).map_err(frame_error_to_py)?
         } else {
             counted
                 .value_counts_with_options(normalize, sort, ascending, dropna)
@@ -39324,6 +39371,10 @@ impl PySeries {
         // int32 array (fvsao.23); missing values alone (or none) keep the
         // column's dtype - a float64 column's [nan] and an empty int64
         // column's [] were object arrays (wsu74).
+        if uses_object_distinct_keys(source) {
+            let distinct = source.unique().map_err(column_error_to_py)?;
+            return Ok(column_ndarray(py, &distinct)?.unbind());
+        }
         let distinct = self.inner.unique();
         // An object column's are an object array of its own values (a
         // column of numbers became int64; br-frankenpandas-7v4wf).
@@ -41386,10 +41437,7 @@ impl PySeries {
             // the values, [1, 1, 2.5] coming back float64 [1.0, 2.5]
             // (br-frankenpandas-7v4wf).
             let res = if is_object_column(self.inner.column()) {
-                let repeats = self
-                    .inner
-                    .duplicated_keep(keep_enum)
-                    .map_err(frame_error_to_py)?;
+                let repeats = series_duplicate_mask(&self.inner, keep_enum)?;
                 let kept: Vec<bool> = repeats
                     .values()
                     .iter()
@@ -41420,10 +41468,7 @@ impl PySeries {
     #[pyo3(signature = (keep=None))]
     fn duplicated(&self, keep: Option<&Bound<'_, PyAny>>) -> PyResult<PySeries> {
         let keep_enum = parse_duplicate_keep(keep)?;
-        let res = self
-            .inner
-            .duplicated_keep(keep_enum)
-            .map_err(frame_error_to_py)?;
+        let res = series_duplicate_mask(&self.inner, keep_enum)?;
         Ok(PySeries { inner: res })
     }
 
