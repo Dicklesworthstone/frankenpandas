@@ -34349,6 +34349,17 @@ impl Column {
             .unwrap_or(usize::MAX)
             .min(len);
         let (current, partner) = if periods >= 0 { (lag, 0) } else { (0, lag) };
+        if matches!(self.dtype, DType::Int64Nullable | DType::Float64Nullable) {
+            // Masked arrays subtract from their shifted values. The two masks
+            // propagate independently of the arithmetic, so inf - inf and a
+            // present NaN are valid floating results, distinct from NA.
+            let shifted = self.shift(periods, Scalar::Null(NullKind::Null))?;
+            let difference = self.sub(&shifted)?;
+            return match self.width() {
+                Some(width) => difference.cast_to_width(width, true),
+                None => Ok(difference),
+            };
+        }
         if self.dtype == DType::Int64 {
             // pandas widens signed 8/16-bit inputs before subtracting. Other
             // integer widths subtract in their own precision before conversion.

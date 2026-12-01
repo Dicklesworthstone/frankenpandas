@@ -46648,6 +46648,29 @@ def _nullable_ufunc_6f379_equal(actual: Any, expected: Any) -> None:
         )
 
 
+@pytest.mark.skipif(fpd is None, reason="frankenpandas not installed")
+@pytest.mark.parametrize("periods", [0, 1, -1, 2, 6])
+@pytest.mark.parametrize("dtype,values", [
+    ("Int8", [127, -128, None, 1, -128]),
+    ("UInt8", [1, 0, None, 255, 1]),
+    ("Float32", [np.inf, np.inf, None, 2.0, 3.0]),
+    ("Float64", [np.inf, np.inf, None, 2.0, 3.0]),
+])
+def test_diff_keeps_masked_width_and_present_nan(dtype, values, periods):
+    def results(m):
+        s = m.Series(values, dtype=dtype, index=[4, 2, 4, 3, 1], name="v")
+        return s.diff(periods), m.DataFrame({"v": s}).diff(periods)["v"]
+
+    with np.errstate(invalid="ignore"):
+        for actual, expected in zip(results(fpd), results(pd)):
+            assert str(actual.dtype) == str(expected.dtype)
+            assert actual.name == expected.name
+            assert actual.index.tolist() == expected.index.tolist()
+            assert actual.isna().tolist() == expected.isna().tolist()
+            for got, want in zip(actual.tolist(), expected.tolist()):
+                _nullable_ufunc_6f379_scalar_equal(got, want)
+
+
 def _nullable_ufunc_6f379_source(m: Any, dtype: str, shape: str) -> Any:
     if shape == "empty":
         values = []

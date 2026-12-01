@@ -13229,35 +13229,6 @@ impl Series {
         self.keeping_extension_dtype(self.with_values_preserving_index(values))
     }
 
-    /// [`Self::diff`] of a nullable Int64 / Float64 / boolean Series:
-    /// `value[i] - value[i - periods]` in the Series' own dtype (integers
-    /// wrap, as numpy's; booleans xor), NA where a side is missing or absent.
-    fn nullable_diff(&self, periods: i64) -> Result<Self, FrameError> {
-        let values = self.column.values();
-        let n = i64::try_from(values.len()).unwrap_or(i64::MAX);
-        let out: Vec<Scalar> = (0..n)
-            .map(|i| {
-                let j = i - periods;
-                if !(0..n).contains(&j) {
-                    return Scalar::Null(NullKind::Null);
-                }
-                match (&values[i as usize], &values[j as usize]) {
-                    (Scalar::Int64(a), Scalar::Int64(b)) => Scalar::Int64(a.wrapping_sub(*b)),
-                    (Scalar::Bool(a), Scalar::Bool(b)) => Scalar::Bool(a ^ b),
-                    (a, b) if !a.is_missing() && !b.is_missing() => {
-                        match (a.to_f64(), b.to_f64()) {
-                            (Ok(a), Ok(b)) => Scalar::Float64(a - b),
-                            _ => Scalar::Null(NullKind::Null),
-                        }
-                    }
-                    _ => Scalar::Null(NullKind::Null),
-                }
-            })
-            .collect();
-        let column = Column::new(self.column.dtype(), out)?;
-        Self::new(self.name.clone(), self.index.clone(), column)
-    }
-
     /// `result` with its column in this Series' nullable dtype, as
     /// [`nullable_kept`] (`where`, `mask`).
     fn keep_nullable(&self, result: Self) -> Result<Self, FrameError> {
@@ -27555,10 +27526,12 @@ impl Series {
     }
 
     fn diff_storage(&self, periods: i64) -> Result<Self, FrameError> {
-        // A nullable Int64 / Float64 / boolean Series diffs in its own dtype,
-        // a gap NA (pandas' masked arrays; it came back float64; 4qg5w.11).
-        if self.column.dtype().is_nullable() {
-            return self.nullable_diff(periods);
+        // Keep the column's integer precision, boolean XOR result dtype and
+        // explicit NA mask identical through Series and DataFrame differences.
+        let dtype = self.column.dtype();
+        if dtype == DType::Int64 || dtype.is_bool() || dtype.is_nullable() {
+            let column = self.column.diff(periods)?;
+            return Self::new(self.name.clone(), self.index.clone(), column);
         }
         let n = self.len();
 
@@ -27620,54 +27593,6 @@ impl Series {
         if let Some((data, in_valid)) = self.column.as_f64_slice_with_validity() {
             let nan_exact = self.column.nan_missing_exact();
             let column = nullable_f64_diff(data, in_valid, periods, nan_exact);
-            return Series::new(self.name.clone(), self.index.clone(), column);
-        }
-
-        // Typed Int64 fast path (br-frankenpandas-drhsx): an `as_i64_slice`
-        // column is all-valid Int64 (no Bool/Timedelta special case, no missing),
-        // and the general path below subtracts the two values cast to f64
-        // (`Scalar::Float64(a.to_f64() - b.to_f64())`), so diff is a single
-        // i64->f64 pass into a typed Float64 buffer. Bit-identical: every in-range
-        // pair yields `Float64(data[i] as f64 - data[j] as f64)` — the same cast +
-        // subtraction the Scalar path performs — and an out-of-range partner
-        // yields `Null(NullKind::NaN)` via the cleared-bit + 0.0-datum convention.
-        if let Some(data) = self.column.as_i64_slice() {
-            let mut out = vec![0.0_f64; n];
-            let invalid_len = periods.unsigned_abs().min(n as u64) as usize;
-            let validity = if invalid_len == 0 {
-                fp_columnar::ValidityMask::all_valid(n)
-            } else if periods >= 0 {
-                fp_columnar::ValidityMask::from_invalid_ranges(Arc::from([(0, invalid_len)]), n)
-            } else {
-                fp_columnar::ValidityMask::from_invalid_ranges(
-                    Arc::from([(n - invalid_len, invalid_len)]),
-                    n,
-                )
-            };
-            if periods >= 0 {
-                let p = invalid_len;
-                // pandas subtracts the int64s (wrapping, as numpy) and stores
-                // the difference as float64: through f64 first, 2**53 + 1
-                // less 2**53 was 0.0 (br-frankenpandas-anux4).
-                for ((dst, &cur), &prev) in out[p..]
-                    .iter_mut()
-                    .zip(data[p..].iter())
-                    .zip(data[..n - p].iter())
-                {
-                    *dst = cur.wrapping_sub(prev) as f64;
-                }
-            } else {
-                let p = invalid_len;
-                let valid_len = n - p;
-                for ((dst, &cur), &next) in out[..valid_len]
-                    .iter_mut()
-                    .zip(data[..valid_len].iter())
-                    .zip(data[p..].iter())
-                {
-                    *dst = cur.wrapping_sub(next) as f64;
-                }
-            }
-            let column = Column::from_f64_values_with_validity(out, validity);
             return Series::new(self.name.clone(), self.index.clone(), column);
         }
 
@@ -240741,6 +240666,72 @@ mod tests {
         assert!(matches!(&vals[0], Scalar::Null(_)));
         assert_eq!(vals[1], Scalar::Bool(true)); // F != T
         assert_eq!(vals[2], Scalar::Bool(true)); // T != F
+        assert_eq!(out.column("flags").unwrap().dtype(), DType::Utf8);
+        assert_eq!(
+            df.diff(0).unwrap().column("flags").unwrap().dtype(),
+            DType::Utf8
+        );
+    }
+
+    #[test]
+    fn diff_preserves_integer_width_rules_and_nullable_float_masks() {
+        use fp_types::NumericWidth::{Float32, Int8, UInt8};
+
+        let index = Index::from_i64(vec![5, 3, 5]);
+        let source = Column::from_i64_values(vec![127, -128, 127]);
+        let columns = BTreeMap::from([
+            (
+                "narrow".to_owned(),
+                source.cast_to_width(Int8, false).unwrap(),
+            ),
+            (
+                "masked".to_owned(),
+                source.cast_to_width(Int8, true).unwrap(),
+            ),
+            (
+                "unsigned".to_owned(),
+                Column::from_i64_values(vec![1, 0, 1])
+                    .cast_to_width(UInt8, true)
+                    .unwrap(),
+            ),
+            (
+                "float".to_owned(),
+                Column::from_nullable_f64_values_with_validity(
+                    vec![f64::INFINITY, f64::INFINITY, 0.0],
+                    fp_columnar::ValidityMask::from_words(vec![0b011], 3),
+                ),
+            ),
+        ]);
+        let frame = DataFrame::new(index.clone(), columns).unwrap();
+        for periods in [-1, 1] {
+            let result = frame.diff(periods).unwrap();
+            assert_eq!(result.index(), &index);
+            let narrow = result.column("narrow").unwrap();
+            assert_eq!(narrow.width(), Some(Float32));
+            assert_eq!(narrow.values()[1], Scalar::Float64(-255.0));
+            let masked = result.column("masked").unwrap();
+            assert_eq!(masked.width(), Some(Int8));
+            assert_eq!(masked.dtype(), DType::Int64Nullable);
+            assert_eq!(masked.values()[1], Scalar::Int64(1));
+            let unsigned = result.column("unsigned").unwrap();
+            assert_eq!(unsigned.width(), Some(UInt8));
+            assert_eq!(unsigned.values()[1], Scalar::Int64(255));
+            let float = result.column("float").unwrap();
+            let present = usize::from(periods > 0);
+            assert_eq!(float.dtype(), DType::Float64Nullable);
+            for row in 0..3 {
+                assert_eq!(float.validity().get(row), row == present);
+            }
+            assert!(matches!(float.values()[present], Scalar::Float64(value) if value.is_nan()));
+        }
+        let far = frame.diff(i64::MIN).unwrap();
+        assert!(
+            far.column("masked")
+                .unwrap()
+                .values()
+                .iter()
+                .all(Scalar::is_missing)
+        );
     }
 
     #[test]
