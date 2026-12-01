@@ -1881,19 +1881,19 @@ fn pandas_column_label_texts(labels: &[IndexLabel]) -> Vec<String> {
 /// missing label prints `<NA>`, its values as their own (it printed None;
 /// br-frankenpandas-05cm6).
 fn pandas_index_label_texts(index: &Index, labels: &[IndexLabel]) -> Vec<String> {
-    if index.masked().is_none() || !labels.iter().any(IndexLabel::is_missing) {
+    if index.masked().is_none() || !labels.iter().any(|label| index.label_is_missing(label)) {
         return pandas_label_texts(labels, index.tz());
     }
     let present: Vec<IndexLabel> = labels
         .iter()
-        .filter(|label| !label.is_missing())
+        .filter(|label| !index.label_is_missing(label))
         .cloned()
         .collect();
     let mut texts = pandas_label_texts(&present, None).into_iter();
     labels
         .iter()
         .map(|label| {
-            if label.is_missing() {
+            if index.label_is_missing(label) {
                 "<NA>".to_owned()
             } else {
                 texts.next().unwrap_or_default()
@@ -12774,7 +12774,7 @@ fn index_scalar_to_py(py: Python<'_>, index: &Index, label: &IndexLabel) -> PyRe
     // width, NA where missing (br-frankenpandas-05cm6).
     if let Some(masked) = index.masked() {
         let scalar = match label {
-            _ if label.is_missing() => return na_object(py),
+            _ if index.label_is_missing(label) => return na_object(py),
             IndexLabel::Int64(value) => Scalar::Int64(*value),
             IndexLabel::Float64(value) => Scalar::Float64(value.0),
             IndexLabel::Bool(value) => Scalar::Bool(*value),
@@ -15017,7 +15017,7 @@ fn pandas_index_repr(py: Python<'_>, index: &Index) -> PyResult<String> {
             Ok(match label {
                 // A masked index's missing label is pandas' <NA>
                 // (br-frankenpandas-05cm6).
-                _ if masked && label.is_missing() => "<NA>".to_owned(),
+                _ if masked && index.label_is_missing(label) => "<NA>".to_owned(),
                 IndexLabel::Utf8(s) => format!(
                     "'{}'",
                     s.replace('\t', "\\t")
@@ -39144,7 +39144,11 @@ impl PySeries {
                 self.inner.column().dtype(),
                 DType::Int64Nullable | DType::Float64Nullable | DType::BoolNullable
             )
-            && let Some(missing) = r.index().labels().iter().position(IndexLabel::is_missing)
+            && let Some(missing) = r
+                .index()
+                .labels()
+                .iter()
+                .position(|label| r.index().label_is_missing(label))
         {
             let counts: Vec<f64> = r
                 .values()
@@ -39268,6 +39272,11 @@ impl PySeries {
         // (br-frankenpandas-vk7y9).
         if let Some(distinct) = self.inner.unique_temporal_column() {
             return extension_array(py, distinct.keeping_dtype_of(source));
+        }
+        // Rebuilding through scalar inference would turn a computed NaN
+        // into NA. The typed distinct kernel carries the original mask.
+        if let Some(distinct) = source.masked_float_unique() {
+            return extension_array(py, distinct);
         }
         if ArrayKind::of(source) != ArrayKind::Numpy {
             let distinct = Column::new(source.dtype(), self.inner.unique())
@@ -103600,6 +103609,9 @@ impl PyExtensionArray {
         let column = self.inner.column();
         if let Some(sparse) = column.sparse() {
             return extension_array(py, sparse_unique_column(sparse)?);
+        }
+        if let Some(distinct) = column.masked_float_unique() {
+            return extension_array(py, distinct);
         }
         let distinct = Column::new(column.dtype(), self.inner.unique())
             .map_err(column_error_to_py)?

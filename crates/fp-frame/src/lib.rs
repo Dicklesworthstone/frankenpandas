@@ -2413,6 +2413,33 @@ fn indexed_like_column(index: Index, column: &Column) -> Index {
 pub fn masked_index_column(index: &Index) -> Option<Result<Column, ColumnError>> {
     use fp_index::MaskedDtype;
     let masked = index.masked()?;
+    let (storage, width) = match masked {
+        MaskedDtype::Int64 => (DType::Int64Nullable, None),
+        MaskedDtype::Float64 => (DType::Float64Nullable, None),
+        MaskedDtype::Boolean => (DType::BoolNullable, None),
+        MaskedDtype::Width(width) => (width.storage(true), Some(width)),
+    };
+    if storage == DType::Float64Nullable {
+        // A floating label is present even when its payload is NaN. Scalar
+        // inference would lose that distinction from a masked NA label.
+        let mut data = Vec::with_capacity(index.len());
+        let mut validity = ValidityMask::all_valid(index.len());
+        for (row, label) in index.labels().iter().enumerate() {
+            match label {
+                IndexLabel::Float64(value) => data.push(value.0),
+                IndexLabel::Int64(value) => data.push(*value as f64),
+                _ => {
+                    data.push(0.0);
+                    validity.set(row, false);
+                }
+            }
+        }
+        let column = Column::from_nullable_f64_values_with_validity(data, validity);
+        return Some(match width {
+            Some(width) => column.cast_to_width(width, true),
+            None => Ok(column),
+        });
+    }
     let cells: Vec<Scalar> = index
         .labels()
         .iter()
@@ -2424,12 +2451,6 @@ pub fn masked_index_column(index: &Index) -> Option<Result<Column, ColumnError>>
             _ => Scalar::Null(NullKind::Null),
         })
         .collect();
-    let (storage, width) = match masked {
-        MaskedDtype::Int64 => (DType::Int64Nullable, None),
-        MaskedDtype::Float64 => (DType::Float64Nullable, None),
-        MaskedDtype::Boolean => (DType::BoolNullable, None),
-        MaskedDtype::Width(width) => (width.storage(true), Some(width)),
-    };
     Some(Column::new(storage, cells).and_then(|column| match width {
         Some(width) => column.cast_to_width(width, true),
         None => Ok(column),
@@ -19825,6 +19846,9 @@ impl Series {
         if self.categorical.is_some() {
             return self.categorical_value_counts_with_options(false, true, false, true);
         }
+        if self.column.as_masked_f64_slice().is_some() {
+            return self.masked_float_value_counts(false, true, false, true);
+        }
 
         enum ValueCountsTally {
             Generic(Vec<(Scalar, usize)>),
@@ -20106,6 +20130,42 @@ impl Series {
         Self::new("count".to_string(), index, column)
     }
 
+    /// Count masked floats through their validity-aware kernel, retaining a
+    /// present NaN label separately from the masked NA label (6f379).
+    fn masked_float_value_counts(
+        &self,
+        normalize: bool,
+        sort: bool,
+        ascending: bool,
+        dropna: bool,
+    ) -> Result<Self, FrameError> {
+        let (distinct, counts) = self
+            .column
+            .value_counts_with_options(normalize, sort, ascending, dropna)?;
+        let (data, validity) = distinct
+            .as_masked_f64_slice()
+            .expect("masked float counts preserve the values' dtype");
+        let labels = data
+            .iter()
+            .enumerate()
+            .map(|(row, &value)| {
+                if validity.get(row) {
+                    IndexLabel::Float64(fp_index::OrderedF64(value))
+                } else {
+                    IndexLabel::Null(NullKind::Null)
+                }
+            })
+            .collect();
+        let index_name = (!self.name.is_empty()).then_some(&self.name);
+        let index = Index::new(labels).rename_index(index_name);
+        let (name, dtype) = if normalize {
+            ("proportion", DType::Float64Nullable)
+        } else {
+            ("count", DType::Int64Nullable)
+        };
+        Self::new(name, index, counts.astype(dtype)?)
+    }
+
     /// Value counts with full pandas parameter support.
     ///
     /// Matches `pd.Series.value_counts(normalize, sort, ascending, dropna)`,
@@ -20131,6 +20191,9 @@ impl Series {
     ) -> Result<Self, FrameError> {
         if self.categorical.is_some() {
             return self.categorical_value_counts_with_options(normalize, sort, ascending, dropna);
+        }
+        if self.column.as_masked_f64_slice().is_some() {
+            return self.masked_float_value_counts(normalize, sort, ascending, dropna);
         }
         // The default options on a float / int column are value_counts()'s
         // typed tallies (the float bit-tally and all-distinct proof, the
@@ -20689,6 +20752,9 @@ impl Series {
     /// distinct category.
     #[must_use]
     pub fn unique(&self) -> Vec<Scalar> {
+        if let Some(distinct) = self.column.masked_float_unique() {
+            return distinct.values().to_vec();
+        }
         // Per br-frankenpandas-15f51: O(n) HashMap-driven dedup. Sister fix
         // to value_counts (br-frankenpandas-7c7d0). ScalarKey-based set is
         // a drop-in for the linear-scan iter().any(semantic_eq) — within
@@ -20873,6 +20939,11 @@ impl Series {
     /// Matches `pd.Series.nunique(dropna=...)`.
     #[must_use]
     pub fn nunique_with_dropna(&self, dropna: bool) -> usize {
+        if self.column.as_masked_f64_slice().is_some()
+            && let Scalar::Int64(count) = self.column.nunique_with_dropna(dropna)
+        {
+            return count as usize;
+        }
         // A categorical counts its distinct codes, -1 (missing) only with
         // dropna=False: a value a row was made and hashed (cat.nunique() of
         // 200k rows 2.7 ms, pandas 0.51; br-frankenpandas-cqub0).

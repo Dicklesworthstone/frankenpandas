@@ -16927,6 +16927,51 @@ impl Column {
         )
     }
 
+    /// First positions and counts of distinct masked float cells. A present
+    /// NaN is a value, separate from NA, and different NaN payloads share one
+    /// value bucket. Keeping positions preserves the first signed zero and
+    /// each cell's validity without rebuilding through scalar inference.
+    fn masked_float_tally(&self, dropna: bool) -> Option<Vec<(usize, usize)>> {
+        let (data, validity) = self.as_masked_f64_slice()?;
+        let mut positions: FxHashMap<Option<u64>, usize> = FxHashMap::default();
+        let mut tally: Vec<(usize, usize)> = Vec::new();
+        for (row, &value) in data.iter().enumerate() {
+            let key = if validity.get(row) {
+                Some(if value.is_nan() {
+                    f64::NAN.to_bits()
+                } else if value == 0.0 {
+                    0
+                } else {
+                    value.to_bits()
+                })
+            } else if dropna {
+                continue;
+            } else {
+                None
+            };
+            match positions.get(&key) {
+                Some(&position) => tally[position].1 += 1,
+                None => {
+                    positions.insert(key, tally.len());
+                    tally.push((row, 1));
+                }
+            }
+        }
+        Some(tally)
+    }
+
+    /// Distinct nullable float values in first-seen order, retaining both a
+    /// present NaN and a masked NA. Other dtypes have their own distinct paths.
+    #[must_use]
+    pub fn masked_float_unique(&self) -> Option<Self> {
+        let positions = self
+            .masked_float_tally(false)?
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect::<Vec<_>>();
+        Some(self.take_positions(&positions))
+    }
+
     /// Accumulate a nullable floating column without deriving its mask from
     /// NaN payloads. A present NaN poisons subsequent numeric results; only
     /// a masked input is skipped (or masks the suffix with `skipna=false`).
@@ -28649,6 +28694,9 @@ impl Column {
     /// additional missing bucket.
     #[must_use]
     pub fn nunique_with_dropna(&self, dropna: bool) -> Scalar {
+        if let Some(tally) = self.masked_float_tally(dropna) {
+            return Scalar::Int64(tally.len() as i64);
+        }
         // Dense direct-address fast path: an all-valid, bounded-range Int64
         // column counts distinct values via a seen-bitset indexed by (v-min) —
         // hash-free, no Scalar enum. All-valid ⇒ no missing, so dropna does not
@@ -39599,6 +39647,9 @@ impl Column {
     /// scalar of each equal numeric value and retain distinct missing kinds.
     /// Other dtypes use the existing non-missing distinct-value kernels.
     pub fn unique(&self) -> Result<Self, ColumnError> {
+        if let Some(distinct) = self.masked_float_unique() {
+            return Ok(distinct);
+        }
         if self.dtype == DType::Utf8 && !self.pandas_string && self.as_utf8_contiguous().is_none() {
             // Retain the first missing row while deduplicating byte spans:
             // a fresh nullable text column needs no Scalar/String per row.
@@ -39974,6 +40025,39 @@ impl Column {
         ascending: bool,
         dropna: bool,
     ) -> Result<(Self, Self), ColumnError> {
+        if let Some(mut tally) = self.masked_float_tally(dropna) {
+            // pandas tallies the present values first, then appends NA. The
+            // stable count sort keeps that order for ties in either direction.
+            if let Some(missing) = tally
+                .iter()
+                .position(|&(row, _)| !self.validity.get(row))
+            {
+                let missing = tally.remove(missing);
+                tally.push(missing);
+            }
+            if sort {
+                if ascending {
+                    tally.sort_by_key(|&(_, count)| count);
+                } else {
+                    tally.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+                }
+            }
+            let positions = tally.iter().map(|&(row, _)| row).collect::<Vec<_>>();
+            let counts = if normalize {
+                let total = tally.iter().map(|&(_, count)| count).sum::<usize>() as f64;
+                Self::from_f64_values(
+                    tally.iter().map(|&(_, count)| count as f64 / total).collect(),
+                )
+            } else {
+                Self::from_i64_values(
+                    tally
+                        .iter()
+                        .map(|&(_, count)| i64::try_from(count).unwrap_or(i64::MAX))
+                        .collect(),
+                )
+            };
+            return Ok((self.take_positions(&positions), counts));
+        }
         if let Some(data) = self.as_i64_slice() {
             return Ok(value_counts_i64_typed(data, normalize, sort, ascending));
         }
@@ -79308,6 +79392,136 @@ mod nullable_float_present_nan_6f379 {
 
     fn assert_nan(value: &Scalar) {
         assert!(matches!(value, Scalar::Float64(number) if number.is_nan()));
+    }
+
+    fn distinct_input() -> Column {
+        Column::from_nullable_f64_values_with_validity(
+            vec![
+                f64::from_bits(0x7ff8_0000_0000_0001),
+                123.0,
+                -0.0,
+                4.0,
+                f64::from_bits(0xfff8_0000_0000_0042),
+                f64::NAN,
+                0.0,
+                4.0,
+                7.0,
+            ],
+            ValidityMask::from_words(vec![0b1_1101_1101], 9),
+        )
+    }
+
+    #[test]
+    fn nullable_distinct_retains_present_nan_and_na_as_separate_values() {
+        let source = distinct_input();
+        for width in [None, Some(NumericWidth::Float32)] {
+            let source = match width {
+                Some(width) => source.clone().with_width_unchecked(width),
+                None => source.clone(),
+            };
+            let distinct = source.unique().unwrap();
+            assert_eq!(distinct.dtype(), DType::Float64Nullable);
+            assert_eq!(distinct.width(), width);
+            assert_validity(&distinct, &[true, false, true, true, true]);
+            assert!(!source.scalar_cache_is_materialized());
+            assert!(!distinct.scalar_cache_is_materialized());
+            let (values, _) = distinct.as_masked_f64_slice().unwrap();
+            assert!(values[0].is_nan());
+            assert_eq!(values[2].to_bits(), (-0.0_f64).to_bits());
+            assert_eq!(&values[3..], &[4.0, 7.0]);
+            assert_eq!(source.nunique_with_dropna(true), Scalar::Int64(4));
+            assert_eq!(source.nunique_with_dropna(false), Scalar::Int64(5));
+        }
+
+        // A numpy float NaN remains missing and is excluded by dropna=True.
+        let plain = Column::from_f64_values(vec![f64::NAN, 0.0, -0.0]);
+        assert_eq!(plain.nunique_with_dropna(true), Scalar::Int64(1));
+        assert_eq!(plain.nunique_with_dropna(false), Scalar::Int64(2));
+    }
+
+    #[test]
+    fn nullable_value_counts_masks_normalization_and_tie_order_match_pandas() {
+        let source = distinct_input();
+        for dropna in [true, false] {
+            for sort in [true, false] {
+                for ascending in [true, false] {
+                    for normalize in [true, false] {
+                        let (values, counts) = source
+                            .value_counts_with_options(normalize, sort, ascending, dropna)
+                            .unwrap();
+                        let mut expected_rows = vec![0, 2, 3, 8];
+                        if !dropna {
+                            expected_rows.push(1);
+                        }
+                        if sort {
+                            expected_rows.sort_by_key(|&row| {
+                                let count = if row == 8 { 1_i64 } else { 2 };
+                                if ascending { count } else { -count }
+                            });
+                        }
+                        let expected = source.take_positions(&expected_rows);
+                        assert_eq!(values.dtype(), DType::Float64Nullable);
+                        assert!(!source.scalar_cache_is_materialized());
+                        assert!(!values.scalar_cache_is_materialized());
+                        let (actual_data, actual_mask) = values.as_masked_f64_slice().unwrap();
+                        let (expected_data, expected_mask) = expected.as_masked_f64_slice().unwrap();
+                        assert_eq!(actual_data.len(), expected_rows.len());
+                        for (position, &source_row) in expected_rows.iter().enumerate() {
+                            assert_eq!(actual_mask.get(position), expected_mask.get(position));
+                            if actual_mask.get(position) {
+                                assert_eq!(
+                                    actual_data[position].to_bits(),
+                                    expected_data[position].to_bits(),
+                                );
+                            }
+                            let count = if source_row == 8 { 1 } else { 2 };
+                            if normalize {
+                                let denominator = if dropna { 7.0 } else { 9.0 };
+                                assert_eq!(
+                                    counts.scalar_at(position),
+                                    Some(Scalar::Float64(count as f64 / denominator)),
+                                );
+                            } else {
+                                assert_eq!(counts.scalar_at(position), Some(Scalar::Int64(count)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nullable_distinct_empty_and_all_missing_keep_their_dtype() {
+        for len in [0, 3] {
+            let source = Column::from_nullable_f64_values_with_validity(
+                vec![f64::NAN; len],
+                ValidityMask::all_invalid(len),
+            )
+            .with_width_unchecked(NumericWidth::Float32);
+            let distinct = source.unique().unwrap();
+            assert_eq!(distinct.len(), usize::from(len > 0));
+            assert_eq!(distinct.dtype(), DType::Float64Nullable);
+            assert_eq!(distinct.width(), Some(NumericWidth::Float32));
+            assert!(distinct.all_missing());
+            assert_eq!(source.nunique(), Scalar::Int64(0));
+            assert_eq!(
+                source.nunique_with_dropna(false),
+                Scalar::Int64(i64::from(len > 0)),
+            );
+            for dropna in [true, false] {
+                let (values, counts) = source
+                    .value_counts_with_options(true, false, false, dropna)
+                    .unwrap();
+                assert_eq!(values.len(), usize::from(len > 0 && !dropna));
+                assert_eq!(values.dtype(), DType::Float64Nullable);
+                assert_eq!(values.width(), Some(NumericWidth::Float32));
+                assert_eq!(counts.len(), values.len());
+                if !counts.is_empty() {
+                    assert_eq!(counts.scalar_at(0), Some(Scalar::Float64(1.0)));
+                }
+            }
+        }
     }
 
     #[test]
