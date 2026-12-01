@@ -52144,6 +52144,77 @@ fn categorical_code_groups(codes: &[i32], categories: &[Scalar]) -> (Vec<usize>,
     (firsts, rows)
 }
 
+const OHLC_STATS: [&str; 4] = ["open", "high", "low", "close"];
+
+/// OHLC selects original cells. Compare them in their source dtype so
+/// adjacent masked integers above 2^53 stay distinct. With ties, pandas
+/// keeps the first extreme, including the sign of floating-point zero.
+fn grouped_ohlc_columns<'a>(
+    source: &Column,
+    groups: impl ExactSizeIterator<Item = &'a [usize]>,
+) -> Result<[Column; 4], FrameError> {
+    let dtype = source.dtype();
+    // A NumPy int column with holes in the Rust constructor convention is
+    // float64 in pandas. An explicitly nullable Int64 retains its dtype.
+    let float_result = dtype == DType::Float64
+        || (dtype == DType::Int64 && source.has_any_missing())
+        || !(dtype.is_numeric() || dtype.is_bool());
+    let values = source.values();
+    let mut prices: [Vec<Scalar>; 4] = std::array::from_fn(|_| Vec::with_capacity(groups.len()));
+    let mask = source.as_masked_f64_slice().map(|(_, mask)| mask);
+    for rows in groups {
+        let mut present = rows.iter().filter_map(|&row| {
+            let value = &values[row];
+            let valid = match mask {
+                Some(mask) => mask.get(row),
+                None => !value.is_missing(),
+            };
+            (valid && (value.is_numeric() || value.is_bool())).then_some(value)
+        });
+        if let Some(open) = present.next() {
+            let (mut high, mut low, mut close) = (open, open, open);
+            for value in present {
+                if compare_non_missing_scalars_for_sort(value, high).is_gt() {
+                    high = value;
+                }
+                if compare_non_missing_scalars_for_sort(value, low).is_lt() {
+                    low = value;
+                }
+                close = value;
+            }
+            for (out, value) in prices.iter_mut().zip([open, high, low, close]) {
+                out.push(if float_result {
+                    Scalar::Float64(value.to_f64().map_err(ColumnError::from)?)
+                } else if value.is_missing() {
+                    Scalar::Null(NullKind::Null)
+                } else {
+                    value.clone()
+                });
+            }
+        } else {
+            for out in &mut prices {
+                out.push(if float_result {
+                    Scalar::Float64(f64::NAN)
+                } else {
+                    Scalar::Null(NullKind::Null)
+                });
+            }
+        }
+    }
+    let dtype = if float_result { DType::Float64 } else { dtype };
+    let [open, high, low, close] = prices;
+    let column = |values: Vec<Scalar>| -> Result<Column, FrameError> {
+        let prices = if float_result && !values.is_empty() {
+            // Preserve the plain float path's NaN payload and validity mask.
+            Column::from_values(values)?
+        } else {
+            Column::new(dtype.clone(), values)?
+        };
+        Ok(prices.keeping_dtype_of(source))
+    };
+    Ok([column(open)?, column(high)?, column(low)?, column(close)?])
+}
+
 impl SeriesGroupBy<'_> {
     /// Build groups as (key_label -> Vec<row_index>).
     fn build_groups(
@@ -56140,10 +56211,8 @@ impl SeriesGroupBy<'_> {
         // Dense typed OHLC (br-frankenpandas-1o6vv): group ids already encode
         // first-seen group order, so one row-order scan can update all four
         // values per gid. This avoids build_groups' hash map, a Vec<f64> per
-        // group, Scalar materialization, and four later folds. The Float64 gate
-        // keeps a present NaN on the historical path, where is_missing() skips
-        // it. For all admitted values, each f64::max/min fold sees precisely the
-        // same values in the same order as the group-Vec implementation below.
+        // group, Scalar materialization, and four later folds. Missing values
+        // take the grouped path, where groups with no prices retain their dtype.
         let f64_values = self
             .series
             .column
@@ -56171,14 +56240,21 @@ impl SeriesGroupBy<'_> {
                         opens[group] = value;
                         seen[group] = true;
                     }
-                    highs[group] = highs[group].max(value);
-                    lows[group] = lows[group].min(value);
+                    if value > highs[group] {
+                        highs[group] = value;
+                    }
+                    if value < lows[group] {
+                        lows[group] = value;
+                    }
                     closes[group] = value;
                 }
-                columns.insert("open".to_owned(), Column::from_f64_values_owned(opens));
-                columns.insert("high".to_owned(), Column::from_f64_values_owned(highs));
-                columns.insert("low".to_owned(), Column::from_f64_values_owned(lows));
-                columns.insert("close".to_owned(), Column::from_f64_values_owned(closes));
+                for (stat, values) in OHLC_STATS.into_iter().zip([opens, highs, lows, closes]) {
+                    let column = Column::from_f64_values_owned(values);
+                    columns.insert(
+                        stat.to_owned(),
+                        column.keeping_dtype_of(self.series.column()),
+                    );
+                }
             } else if let Some(values) = i64_values {
                 // An int column keeps int64, as pandas (every group holds a
                 // row; it was float64, c90rr).
@@ -56197,10 +56273,13 @@ impl SeriesGroupBy<'_> {
                     lows[group] = lows[group].min(value);
                     closes[group] = value;
                 }
-                columns.insert("open".to_owned(), Column::from_i64_values_owned(opens));
-                columns.insert("high".to_owned(), Column::from_i64_values_owned(highs));
-                columns.insert("low".to_owned(), Column::from_i64_values_owned(lows));
-                columns.insert("close".to_owned(), Column::from_i64_values_owned(closes));
+                for (stat, values) in OHLC_STATS.into_iter().zip([opens, highs, lows, closes]) {
+                    let column = Column::from_i64_values_owned(values);
+                    columns.insert(
+                        stat.to_owned(),
+                        column.keeping_dtype_of(self.series.column()),
+                    );
+                }
             }
 
             let by_name = self.by.name();
@@ -56222,74 +56301,15 @@ impl SeriesGroupBy<'_> {
         }
 
         let (order, order_keys, groups) = self.build_groups();
-        let values = self.series.column.values();
-        let mut opens = Vec::with_capacity(order_keys.len());
-        let mut highs = Vec::with_capacity(order_keys.len());
-        let mut lows = Vec::with_capacity(order_keys.len());
-        let mut closes = Vec::with_capacity(order_keys.len());
-        // An int column holding no missing value keeps int64 (c90rr).
-        let keep_int =
-            self.series.column.dtype() == DType::Int64 && !self.series.column.has_any_missing();
-
-        for key in &order_keys {
-            if keep_int {
-                let ints: Vec<i64> = groups[key]
-                    .iter()
-                    .filter_map(|&idx| match values[idx] {
-                        Scalar::Int64(value) => Some(value),
-                        _ => None,
-                    })
-                    .collect();
-                if let (Some(&open), Some(&close), Some(&high), Some(&low)) = (
-                    ints.first(),
-                    ints.last(),
-                    ints.iter().max(),
-                    ints.iter().min(),
-                ) {
-                    opens.push(Scalar::Int64(open));
-                    highs.push(Scalar::Int64(high));
-                    lows.push(Scalar::Int64(low));
-                    closes.push(Scalar::Int64(close));
-                    continue;
-                }
-            }
-            let group_values: Vec<f64> = groups[key]
-                .iter()
-                .filter_map(|&idx| {
-                    let value = &values[idx];
-                    if value.is_missing() {
-                        None
-                    } else {
-                        value.to_f64().ok()
-                    }
-                })
-                .collect();
-
-            if group_values.is_empty() {
-                opens.push(Scalar::Float64(f64::NAN));
-                highs.push(Scalar::Float64(f64::NAN));
-                lows.push(Scalar::Float64(f64::NAN));
-                closes.push(Scalar::Float64(f64::NAN));
-            } else {
-                opens.push(Scalar::Float64(group_values[0]));
-                highs.push(Scalar::Float64(
-                    group_values
-                        .iter()
-                        .copied()
-                        .fold(f64::NEG_INFINITY, f64::max),
-                ));
-                lows.push(Scalar::Float64(
-                    group_values.iter().copied().fold(f64::INFINITY, f64::min),
-                ));
-                closes.push(Scalar::Float64(group_values[group_values.len() - 1]));
-            }
-        }
-
-        let mut columns = BTreeMap::new();
-        columns.insert("open".to_owned(), Column::from_values(opens)?);
-        columns.insert("high".to_owned(), Column::from_values(highs)?);
-        columns.insert("low".to_owned(), Column::from_values(lows)?);
-        columns.insert("close".to_owned(), Column::from_values(closes)?);
+        let prices = grouped_ohlc_columns(
+            self.series.column(),
+            order_keys.iter().map(|key| groups[key].as_slice()),
+        )?;
+        let columns: BTreeMap<String, Column> = OHLC_STATS
+            .map(str::to_owned)
+            .into_iter()
+            .zip(prices)
+            .collect();
 
         // Per br-frankenpandas-midpz: pandas Series.groupby(by).ohlc() returns
         // a DataFrame whose .index.name == by.name.
@@ -129266,90 +129286,14 @@ impl DataFrameGroupBy<'_> {
 
         for col_name in &value_cols {
             let col = &self.df.columns[col_name];
-            let mut opens = Vec::with_capacity(group_order.len());
-            let mut highs = Vec::with_capacity(group_order.len());
-            let mut lows = Vec::with_capacity(group_order.len());
-            let mut closes = Vec::with_capacity(group_order.len());
-            // An int column holding no missing value keeps int64, as pandas
-            // (every group has a value; it was float64, c90rr).
-            let keep_int = col.dtype() == DType::Int64 && !col.has_any_missing();
-
-            for gkey in &group_order {
-                let row_indices = &groups[gkey];
-                if keep_int {
-                    let ints: Vec<i64> = row_indices
-                        .iter()
-                        .filter_map(|&i| match col.values()[i] {
-                            Scalar::Int64(value) => Some(value),
-                            _ => None,
-                        })
-                        .collect();
-                    if let (Some(&open), Some(&close), Some(&high), Some(&low)) = (
-                        ints.first(),
-                        ints.last(),
-                        ints.iter().max(),
-                        ints.iter().min(),
-                    ) {
-                        opens.push(Scalar::Int64(open));
-                        highs.push(Scalar::Int64(high));
-                        lows.push(Scalar::Int64(low));
-                        closes.push(Scalar::Int64(close));
-                        continue;
-                    }
-                }
-                let gv: Vec<f64> = row_indices
-                    .iter()
-                    .filter_map(|&i| {
-                        let v = &col.values()[i];
-                        if v.is_missing() {
-                            None
-                        } else {
-                            v.to_f64().ok()
-                        }
-                    })
-                    .collect();
-
-                if gv.is_empty() {
-                    opens.push(Scalar::Float64(f64::NAN));
-                    highs.push(Scalar::Float64(f64::NAN));
-                    lows.push(Scalar::Float64(f64::NAN));
-                    closes.push(Scalar::Float64(f64::NAN));
-                } else {
-                    opens.push(Scalar::Float64(gv[0]));
-                    highs.push(Scalar::Float64(
-                        gv.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-                    ));
-                    lows.push(Scalar::Float64(
-                        gv.iter().copied().fold(f64::INFINITY, f64::min),
-                    ));
-                    closes.push(Scalar::Float64(gv[gv.len() - 1]));
-                }
+            let prices =
+                grouped_ohlc_columns(col, group_order.iter().map(|key| groups[key].as_slice()))?;
+            // The frame axis is (column, stat) even for one value column.
+            for (stat, price) in OHLC_STATS.into_iter().zip(prices) {
+                let name = format!("{col_name}_{stat}");
+                col_order.push(name.clone());
+                result_cols.insert(name, price);
             }
-
-            // ALWAYS prefixed, including for a single value column.
-            //
-            // `ohlc_column_multiindex` unconditionally emits ('val','open')…,
-            // so dropping the prefix at one value column left the storage keys
-            // ('open') disagreeing with this frame's OWN column axis — invisible
-            // until the conformance harness started comparing the axis
-            // (br-frankenpandas-nv5ct).
-            //
-            // MEASURED, live pandas 2.2.3 — DataFrameGroupBy.ohlc is two-level
-            // at ANY column count, so the flat rendering is always prefixed:
-            //   DataFrame({'g':…,'v':…}).groupby('g').ohlc().columns
-            //     -> nlevels 2, [('v','open'),('v','high'),('v','low'),('v','close')]
-            //   adding a 'w' column just appends ('w','open')…
-            // (The FLAT ['open',…] axis is SeriesGroupBy.ohlc — `gb['v'].ohlc()`
-            // — which is a different entry point and keeps its own naming.)
-            let prefix = format!("{col_name}_");
-            result_cols.insert(format!("{prefix}open"), Column::from_values(opens)?);
-            result_cols.insert(format!("{prefix}high"), Column::from_values(highs)?);
-            result_cols.insert(format!("{prefix}low"), Column::from_values(lows)?);
-            result_cols.insert(format!("{prefix}close"), Column::from_values(closes)?);
-            col_order.push(format!("{prefix}open"));
-            col_order.push(format!("{prefix}high"));
-            col_order.push(format!("{prefix}low"));
-            col_order.push(format!("{prefix}close"));
         }
 
         // Per br-frankenpandas-5u5sq: pandas groupby.ohlc result has by-name
@@ -129376,7 +129320,7 @@ impl DataFrameGroupBy<'_> {
                     return false;
                 }
                 let dt = self.df.columns[c.as_str()].dtype();
-                dt == DType::Int64 || dt == DType::Float64
+                dt.is_numeric() || dt.is_bool()
             })
             .map(|s| s.to_string())
             .collect()
@@ -195391,6 +195335,91 @@ mod tests {
         .unwrap();
         let frame = holed.groupby(&["k"]).unwrap().ohlc().unwrap();
         assert_eq!(frame.columns()["c_open"].dtype(), DType::Float64);
+    }
+
+    #[test]
+    fn groupby_ohlc_preserves_masked_prices_on_series_and_frame() -> Result<(), FrameError> {
+        let keys = vec![0, 1, 0, 0, 1, 0]
+            .into_iter()
+            .map(Scalar::Int64)
+            .collect();
+        let df = DataFrame::from_dict(&["k"], vec![("k", keys)])?;
+        let na = Scalar::Null(NullKind::Null);
+        let base = 1_i64 << 53;
+        let prices = Column::new(
+            DType::Int64Nullable,
+            vec![
+                Scalar::Int64(base + 2),
+                na.clone(),
+                Scalar::Int64(base + 3),
+                na.clone(),
+                na.clone(),
+                Scalar::Int64(base + 1),
+            ],
+        )?;
+        let flags = Column::new(
+            DType::BoolNullable,
+            vec![
+                Scalar::Bool(false),
+                na.clone(),
+                Scalar::Bool(true),
+                na.clone(),
+                na.clone(),
+                Scalar::Bool(false),
+            ],
+        )?;
+        let df = df
+            .with_column("price", prices.clone())?
+            .with_column("flag", flags)?;
+        let frame = df.groupby(&["k"])?.ohlc()?;
+        let series = Series::new("price", df.index().clone(), prices)?;
+        let by = Series::new("k", df.index().clone(), df.columns()["k"].clone())?;
+        let flat = series.groupby(&by)?.ohlc()?;
+        for ((stat, delta), flag) in OHLC_STATS
+            .into_iter()
+            .zip([2, 3, 1, 1])
+            .zip([false, true, false, false])
+        {
+            let price_col = &frame.columns()[format!("price_{stat}").as_str()];
+            assert_eq!(price_col.dtype(), DType::Int64Nullable);
+            assert_eq!(
+                price_col.values(),
+                &[Scalar::Int64(base + delta), na.clone()]
+            );
+            assert_eq!(flat.columns()[stat], *price_col);
+            let flag_col = &frame.columns()[format!("flag_{stat}").as_str()];
+            assert_eq!(flag_col.dtype(), DType::BoolNullable);
+            assert_eq!(flag_col.values(), &[Scalar::Bool(flag), na.clone()]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn groupby_ohlc_preserves_float_width_and_first_tied_extreme() -> Result<(), FrameError> {
+        let df = DataFrame::from_dict(
+            &["k"],
+            vec![("k", vec![Scalar::Int64(0), Scalar::Int64(0)])],
+        )?;
+        let prices =
+            Column::from_f64_values(vec![-0.0, 0.0]).cast_to_width(NumericWidth::Float32, false)?;
+        let df = df.with_column("v", prices.clone())?;
+        let frame = df.groupby(&["k"])?.ohlc()?;
+        let series = Series::new("v", df.index().clone(), prices)?;
+        let by = Series::new("k", df.index().clone(), df.columns()["k"].clone())?;
+        let flat = series.groupby(&by)?.ohlc()?;
+        for (stat, negative) in OHLC_STATS.into_iter().zip([true, true, true, false]) {
+            for column in [
+                &flat.columns()[stat],
+                &frame.columns()[format!("v_{stat}").as_str()],
+            ] {
+                assert_eq!(column.width(), Some(NumericWidth::Float32));
+                assert_eq!(
+                    column.values()[0].to_f64().unwrap().is_sign_negative(),
+                    negative
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
