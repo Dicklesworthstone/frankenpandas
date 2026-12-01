@@ -23,6 +23,85 @@ def assert_multiindex(actual, expected):
         assert not got.flags.writeable
 
 
+def _reindex_axes(mod):
+    return mod.MultiIndex.from_tuples(
+        [("b", 2), ("a", 1), ("a", 2), ("b", 1)], names=["group", "item"]
+    )
+
+
+@pytest.mark.parametrize("axis", ["index", "columns", "both"])
+@pytest.mark.parametrize("level,target", [("item", [2, 1, 9]), (0, ["a", "unused"]), (1, [])])
+def test_frame_reindex_multiindex_level(axis, level, target):
+    def run(mod):
+        source = _reindex_axes(mod)
+        frame = mod.DataFrame(np.arange(16).reshape(4, 4), index=source, columns=source)
+        if axis == "both":
+            return frame.reindex(index=target, columns=target, level=level)
+        return frame.reindex(target, axis=axis, level=level)
+
+    actual, expected = run(fpd), run(pd)
+    assert_multiindex(actual.index, expected.index)
+    assert_multiindex(actual.columns, expected.columns)
+    np.testing.assert_array_equal(actual.to_numpy(), expected.to_numpy())
+
+
+@pytest.mark.parametrize("dtype", ["int8", "Int16", "object", "string"])
+def test_series_reindex_multiindex_level_preserves_catalogs_and_values(dtype):
+    def run(mod):
+        series = mod.Series([10, 20, 30, 40], index=_reindex_axes(mod), name="sample", dtype=dtype)
+        return series.reindex([2, 1, 9], level="item")
+
+    actual, expected = run(fpd), run(pd)
+    assert_multiindex(actual.index, expected.index)
+    assert actual.name == expected.name
+    assert str(actual.dtype) == str(expected.dtype)
+    assert actual.tolist() == expected.tolist()
+
+
+@pytest.mark.parametrize("multi_axis", ["index", "columns"])
+@pytest.mark.parametrize("flat_target", [["z", "gap"], [], ["x", "y", "z", "t"]])
+def test_level_reindex_mixed_axes(multi_axis, flat_target):
+    flat_axis = "columns" if multi_axis == "index" else "index"
+
+    def run(mod):
+        axes = {
+            multi_axis: _reindex_axes(mod),
+            flat_axis: mod.Index(["x", "y", "z", "t"], name="flat"),
+        }
+        frame = mod.DataFrame(np.arange(16).reshape(4, 4), **axes)
+        targets = {multi_axis: ["a", "unused"], flat_axis: flat_target}
+        return frame.reindex(**targets, level="group")
+
+    actual, expected = run(fpd), run(pd)
+    assert_multiindex(getattr(actual, multi_axis), getattr(expected, multi_axis))
+    actual_flat, expected_flat = getattr(actual, flat_axis), getattr(expected, flat_axis)
+    assert actual_flat.tolist() == expected_flat.tolist()
+    assert actual_flat.name == expected_flat.name
+    assert str(actual_flat.dtype) == str(expected_flat.dtype)
+    np.testing.assert_array_equal(actual.to_numpy(), expected.to_numpy())
+
+
+def test_level_reindex_flat_columns_to_multiindex_target():
+    frame = fpd.DataFrame([[1, 2]], columns=["a", "b"])
+    with pytest.raises(NotImplementedError, match="flat columns onto a MultiIndex"):
+        frame.reindex(columns=_reindex_axes(fpd), level="group")
+
+
+@pytest.mark.parametrize("axis", ["index", "columns"])
+def test_level_reindex_duplicate_frame_axis(axis):
+    def run(mod, target):
+        source = mod.MultiIndex.from_tuples([("a", 1), ("a", 1)])
+        frame = mod.DataFrame([[1, 2], [3, 4]], index=source, columns=source)
+        return frame.reindex(target, axis=axis, level=0)
+
+    for mod in (fpd, pd):
+        with pytest.raises(ValueError, match="duplicate labels"):
+            run(mod, ["a"])
+    actual, expected = run(fpd, ["absent"]), run(pd, ["absent"])
+    assert actual.shape == expected.shape
+    assert_multiindex(getattr(actual, axis), getattr(expected, axis))
+
+
 @pytest.mark.parametrize("codes", [[[], []], [[1, 2, 1], [1, 2, 2]]])
 @pytest.mark.parametrize("names", [None, ["r", "c"], [0, ("column", 1)]])
 def test_declared_catalogs_survive_constructor_and_series_index(codes, names):
@@ -142,3 +221,70 @@ def test_declared_constructor_refuses_unimplemented_options(option):
 def test_declared_constructor_refuses_missing_catalog_labels_explicitly():
     with pytest.raises(NotImplementedError):
         fpd.MultiIndex(levels=[[None, "a"]], codes=[[1]])
+
+
+@pytest.mark.parametrize("target, level", [
+    (["a", "z", "unused"], "label"),
+    (["z", "new", "a"], -1),
+    ([2.0, 1.0, 8.5], "number"),
+    (np.array([2, 1, 4], dtype="int32"), 0),
+    ([], 0),
+    (np.array([], dtype="float64"), 0),
+])
+def test_reindex_level_indexer_and_catalogs(target, level):
+    def run(mod):
+        index = mod.MultiIndex(
+            levels=[np.array([2, 1, 3], dtype="int16"), ["z", "a", "old"]],
+            codes=[[1, 0, 1, 0, 0], [0, 1, 1, 0, 1]],
+            names=["number", "label"],
+        )
+        return index.reindex(target, level=level)
+
+    actual, rows = run(fpd)
+    expected, expected_rows = run(pd)
+    assert_multiindex(actual, expected)
+    assert isinstance(rows, np.ndarray)
+    np.testing.assert_array_equal(rows, expected_rows, strict=True)
+
+
+@pytest.mark.parametrize("dtype", ["object", "float32", "int32"])
+def test_reindex_level_named_empty_index_keeps_target_dtype(dtype):
+    def run(mod):
+        index = mod.MultiIndex.from_product([[1, 2], ["x"]], names=["n", "letter"])
+        return index.reindex(mod.Index([], dtype=dtype, name="ignored"), level="n")
+
+    actual, rows = run(fpd)
+    expected, expected_rows = run(pd)
+    assert_multiindex(actual, expected)
+    np.testing.assert_array_equal(rows, expected_rows, strict=True)
+
+
+def test_reindex_level_errors_match_pandas():
+    for mod in (pd, fpd):
+        index = mod.MultiIndex.from_product([[1, 2], ["a"]], names=["key", "key"])
+        with pytest.raises(ValueError, match="occurs multiple times"):
+            index.reindex([1], level="key")
+        with pytest.raises(NotImplementedError, match="non-unique index"):
+            index.reindex([1, 1], level=0)
+        with pytest.raises(TypeError, match="ambiguous"):
+            index.reindex(index, level=0)
+        with pytest.raises(TypeError, match="Fill method"):
+            index.reindex([1], level=0, method="pad")
+
+
+def test_reindex_level_refuses_ambiguous_boolean_numeric_matches():
+    index = fpd.MultiIndex.from_product([[0, 1], ["x"]])
+    with pytest.raises(NotImplementedError, match="boolean and numeric"):
+        index.reindex([True], level=0)
+
+
+@pytest.mark.parametrize("labels", [[1, 2], [2, 1]])
+def test_reindex_identical_numeric_catalog_dtype(labels):
+    def run(mod):
+        index = mod.MultiIndex(levels=[labels], codes=[[1, 0]])
+        return index.reindex([float(i) for i in labels], level=0)
+
+    actual, rows = run(fpd)
+    expected, expected_rows = run(pd)
+    assert_multiindex(actual, expected)
+    np.testing.assert_array_equal(rows, expected_rows, strict=True)

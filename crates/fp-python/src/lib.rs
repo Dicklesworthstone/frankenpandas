@@ -23128,14 +23128,43 @@ impl PyMultiIndex {
         self.clone()
     }
 
-    fn reindex(&self, target: &PyMultiIndex) -> PyResult<(Self, Vec<i64>)> {
-        let (reindexed, indexer) = self
+    #[pyo3(signature = (target, method=None, level=None, limit=None, tolerance=None))]
+    fn reindex(
+        &self,
+        target: &Bound<'_, PyAny>,
+        method: Option<&str>,
+        level: Option<&Bound<'_, PyAny>>,
+        limit: Option<usize>,
+        tolerance: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Self, Option<IndexerArray>)> {
+        if let Some(level) = level {
+            let (inner, rows) = reindex_multi_level(&self.inner, target, level, method)?;
+            return Ok((Self { inner }, Some(rows.into())));
+        }
+        unsupported_params(
+            "MultiIndex.reindex",
+            &[
+                ("method", method.is_none()),
+                ("limit", limit.is_none()),
+                ("tolerance", tolerance.is_none()),
+            ],
+        )?;
+        let target = target.extract::<PyRef<'_, Self>>()?;
+        if self.inner.equals(&target.inner) {
+            return Ok((
+                Self {
+                    inner: target.inner.clone(),
+                },
+                None,
+            ));
+        }
+        let (inner, rows) = self
             .inner
             .reindex(&target.inner)
             .map_err(index_error_to_py)?;
         Ok((
-            Self { inner: reindexed },
-            indexer.into_iter().map(|u| u as i64).collect(),
+            Self { inner },
+            Some(rows.into_iter().map(|row| row as i64).collect()),
         ))
     }
 
@@ -43904,6 +43933,20 @@ impl PySeries {
             return Ok(self.clone());
         };
         check_reindex_method(method)?;
+        if let Some(level) = level.filter(|value| !value.is_none())
+            && let Some(source) = self.inner.index().row_multiindex()
+        {
+            let (levels, positions) = reindex_multi_level(source, idx_obj, level, method)?;
+            check_level_reindex_axis(source, &positions)?;
+            let index = levels
+                .to_flat_index(MULTIINDEX_FLAT_SEP)
+                .with_row_multiindex(levels)
+                .map_err(index_error_to_py)?;
+            let column = self.inner.column().take_positions(&positions);
+            return Ok(Self {
+                inner: Series::new(self.inner.name(), index, column).map_err(frame_error_to_py)?,
+            });
+        }
         // Any index-like target (a DatetimeIndex raised TypeError).
         let target = reindex_target(idx_obj, self.inner.index().row_multiindex().is_some())?;
         let flat = level.is_none_or(|level| level.is_none());
@@ -43954,21 +43997,8 @@ impl PySeries {
             .map_err(frame_error_to_py)?;
             return Ok(PySeries { inner });
         }
-        // `level`: the target orders that level of a MultiIndex (see
-        // level_reindex_positions; it was refused, br-frankenpandas-u6p7i);
-        // a flat index's only level reindexes as without it.
         if let Some(level) = level.filter(|level| !level.is_none()) {
-            let index = self.inner.index();
-            if let Some(multi) = index.row_multiindex() {
-                let position = multiindex_level_position(multi, level)?;
-                let rows = level_reindex_positions(multi, position, target.inner.labels())?;
-                return self
-                    .inner
-                    .take(&rows)
-                    .map(|inner| Self { inner })
-                    .map_err(frame_error_to_py);
-            }
-            axis_level_values(index, None, level)?;
+            axis_level_values(self.inner.index(), None, level)?;
         }
         // limit and tolerance bound a method's fill (they were refused,
         // br-frankenpandas-u6p7i).
@@ -62311,36 +62341,57 @@ impl PyDataFrame {
         let level = level.filter(|level| !level.is_none());
         let ax = parse_axis_param_for_type(axis, "DataFrame")?.unwrap_or(0);
         let target_columns = columns.or_else(|| labels.filter(|_| ax == 1));
+        let target_index = index.or_else(|| labels.filter(|_| ax == 0));
+        if method.is_some()
+            && level.is_some()
+            && ((target_index.is_some() && self.inner.row_multiindex().is_some())
+                || (target_columns.is_some() && self.inner.column_multiindex().is_some()))
+        {
+            return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                "Fill method not supported if level passed",
+            ));
+        }
         unsupported_params(
             "DataFrame.reindex",
-            &[
-                // `level` orders the rows (below); the column axis's level
-                // is not supported.
-                ("level", level.is_none() || target_columns.is_none()),
-                (
-                    "method",
-                    method.is_none() || (fill.is_none() && columns.is_none()),
-                ),
-            ],
+            &[(
+                "method",
+                method.is_none() || (fill.is_none() && columns.is_none()),
+            )],
         )?;
         let mut res = self.inner.clone();
         let mut row_target: Option<Index> = None;
         let mut column_target: Option<Vec<String>> = None;
-        let target_index = index.or_else(|| labels.filter(|_| ax == 0));
+        // Only a MultiIndex participates in a level join. Flat rows still
+        // use ordinary reindexing when a named level applies to the columns.
+        let row_level = level.filter(|_| {
+            self.inner.row_multiindex().is_some()
+                || target_index.is_some_and(|target| target.is_instance_of::<PyMultiIndex>())
+        });
+        let level_rows = level.zip(self.inner.row_multiindex());
+        if let (Some(target), Some((level, source))) = (target_index, level_rows) {
+            let (levels, kept) = reindex_multi_level(source, target, level, method)?;
+            check_level_reindex_axis(source, &kept)?;
+            let index = levels
+                .to_flat_index(MULTIINDEX_FLAT_SEP)
+                .with_row_multiindex(levels)
+                .map_err(index_error_to_py)?;
+            res = with_row_axis(res.take_rows(&kept).map_err(frame_error_to_py)?, &index)?;
+        }
         // Any index-like target (a DatetimeIndex raised TypeError).
         let row_target_arg = target_index
+            .filter(|_| level_rows.is_none())
             .map(|obj| reindex_target(obj, self.inner.row_multiindex().is_some()))
             .transpose()?;
         // An empty row target that is no Index is pandas' `index[:0]`, and
         // one equal to the index keeps the rows (see the Series').
-        let empty_rows = level.is_none()
+        let empty_rows = row_level.is_none()
             && target_index.is_some_and(|obj| !obj.is_instance_of::<PyIndex>())
             && row_target_arg
                 .as_ref()
                 .is_some_and(|target| target.inner.is_empty());
         let mut rows_kept = false;
         if let (Some(obj), Some(target)) = (target_index, &row_target_arg)
-            && level.is_none()
+            && row_level.is_none()
             && !empty_rows
             && self.inner.row_multiindex().is_none()
             && let Some(index) = reindex_equal_target(self.inner.index(), obj, &target.inner)?
@@ -62393,27 +62444,8 @@ impl PyDataFrame {
             // The target's labels are read only where a path needs them; a
             // plain reindex hands the target index over (an int one needs no
             // label made; br-frankenpandas-mcq15).
-            // `level`: the target orders that level of a row MultiIndex
-            // (level_reindex_positions; it was refused,
-            // br-frankenpandas-u6p7i); a flat index's only level reindexes
-            // as without it.
-            if let Some(level) = level {
-                let rows = self.inner.index();
-                if let Some(multi) = self.inner.row_multiindex() {
-                    let position = multiindex_level_position(multi, level)?;
-                    let kept: Vec<usize> =
-                        level_reindex_positions(multi, position, target.inner.labels())?
-                            .into_iter()
-                            .filter_map(|row| usize::try_from(row).ok())
-                            .collect();
-                    let levels = multi.take(&kept).map_err(index_error_to_py)?;
-                    let taken = res
-                        .take_rows(&kept)
-                        .and_then(|frame| frame.with_row_multiindex(levels))
-                        .map_err(frame_error_to_py)?;
-                    return Ok(PyDataFrame { inner: taken });
-                }
-                axis_level_values(rows, None, level)?;
+            if let Some(level) = row_level {
+                axis_level_values(self.inner.index(), None, level)?;
             }
             // limit and tolerance bound a method's fill (they were refused,
             // br-frankenpandas-u6p7i).
@@ -62465,7 +62497,21 @@ impl PyDataFrame {
                 res = res.with_index(index).map_err(frame_error_to_py)?;
             }
         }
-        if let Some(col_obj) = target_columns {
+        if let (Some(target), Some(level), Some(source)) =
+            (target_columns, level, self.inner.column_multiindex())
+        {
+            let (levels, kept) = reindex_multi_level(source, target, level, method)?;
+            check_level_reindex_axis(source, &kept)?;
+            res = res
+                .take_columns(&kept)
+                .and_then(|frame| frame.with_columns_multiindex(Some(levels)))
+                .map_err(frame_error_to_py)?;
+        } else if let Some(col_obj) = target_columns {
+            if level.is_some() && col_obj.is_instance_of::<PyMultiIndex>() {
+                return Err(not_implemented(
+                    "DataFrame.reindex from flat columns onto a MultiIndex by level",
+                ));
+            }
             // A MultiIndex target - or tuples over MultiIndex columns - is
             // the new column axis: each tuple its column, a new one a
             // missing column under it (it raised; 7m8bq).
@@ -68624,60 +68670,180 @@ fn frame_level_operand<'py>(
     Ok(None)
 }
 
-/// The rows pandas' `reindex(target, level=)` keeps over the MultiIndex
-/// `multi`, in its order: those whose value at `level` is in `target`,
-/// ordered by the levels before it (their sorted order) and then by where
-/// `target` has that value, a row's other levels keeping their order - its
-/// `_join_level` (how='right'). A repeated target label is pandas'
-/// NotImplementedError.
-fn level_reindex_positions(
+/// Reindex one MultiIndex catalog and return the source positions for the
+/// surviving tuples. The binding negotiates the Python target dtype; the
+/// native kernel preserves the other catalogs and performs the row gather.
+fn reindex_multi_level(
     multi: &fp_index::MultiIndex,
-    level: usize,
-    target: &[IndexLabel],
-) -> PyResult<Vec<i64>> {
-    let mut at: HashMap<&IndexLabel, usize> = HashMap::new();
-    for (position, label) in target.iter().enumerate() {
-        if at.insert(label, position).is_some() {
-            return Err(PyErr::new::<pyo3::exceptions::PyNotImplementedError, _>(
+    target: &Bound<'_, PyAny>,
+    level: &Bound<'_, PyAny>,
+    method: Option<&str>,
+) -> PyResult<(fp_index::MultiIndex, Vec<usize>)> {
+    if method.is_some() {
+        return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+            "Fill method not supported if level passed",
+        ));
+    }
+    if target.is_instance_of::<PyMultiIndex>() {
+        return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+            "Join on level between two MultiIndex objects is ambiguous",
+        ));
+    }
+    let IndexArg(index, explicit_index) = target.extract::<IndexArg>()?;
+    let mut flat = reindex_target_dtype(&index.inner, target)?.unwrap_or(index.inner);
+    let inferred_empty = flat.is_empty() && !explicit_index;
+    let catalogs = multi.levels();
+    // pandas takes an empty, untyped target from levels[level][:0], so
+    // its raw list-index rules precede ordinary level-name resolution.
+    let inherited = if inferred_empty {
+        let number = level.extract::<i64>().map_err(|_| {
+            PyErr::new::<pyo3::exceptions::PyTypeError, _>(format!(
+                "list indices must be integers or slices, not {}",
+                level
+                    .get_type()
+                    .name()
+                    .map_or_else(|_| "object".to_owned(), |name| name.to_string())
+            ))
+        })?;
+        let number = if number < 0 {
+            number + catalogs.len() as i64
+        } else {
+            number
+        };
+        Some(
+            usize::try_from(number)
+                .ok()
+                .and_then(|at| catalogs.get(at))
+                .ok_or_else(|| {
+                    PyErr::new::<pyo3::exceptions::PyIndexError, _>("list index out of range")
+                })?,
+        )
+    } else {
+        None
+    };
+    let name = py_axis_name(level)?;
+    let mut named = multi
+        .names()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, key)| (key.is_some() && *key == name).then_some(i));
+    let position = match named.next() {
+        Some(first) if named.next().is_none() || level.extract::<i64>().is_ok() => first,
+        Some(_) => {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                "The name {} occurs multiple times, use a level number",
+                level.str()?
+            )));
+        }
+        None if level.extract::<i64>().is_ok() => multiindex_level_position(multi, level)?,
+        None => {
+            return Err(PyErr::new::<pyo3::exceptions::PyKeyError, _>(format!(
+                "Level {} not found",
+                level.str()?
+            )));
+        }
+    };
+    let source = &catalogs[position];
+    if let Some(catalog) = inherited {
+        flat = catalog.take(&[]).with_dtype_of(catalog);
+    } else if !source.is_empty() && !flat.is_empty() {
+        if reindex_zones_mismatch(source, &flat) {
+            return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                "Cannot join tz-naive with tz-aware DatetimeIndex",
+            ));
+        }
+        if !flat.is_unique() {
+            return Err(not_implemented(
                 "Index._join_level on non-unique index is not implemented",
             ));
         }
+        let categories = source.categories().filter(|meta| {
+            let domain: FxHashSet<_> = meta.categories.iter().collect();
+            let compatible = flat.categories().is_none_or(|other| {
+                meta.ordered == other.ordered
+                    && if meta.ordered {
+                        meta.categories == other.categories
+                    } else {
+                        domain.len() == other.categories.len()
+                            && other.categories.iter().all(|label| domain.contains(label))
+                    }
+            });
+            compatible && flat.labels().iter().all(|label| domain.contains(label))
+        });
+        if let Some(categories) = categories {
+            flat = flat
+                .with_categories(Some(categories.clone()))
+                .map_err(index_error_to_py)?;
+        } else {
+            let source = source
+                .clone()
+                .with_categories(None)
+                .map_err(index_error_to_py)?;
+            flat = flat.with_categories(None).map_err(index_error_to_py)?;
+            let has_bool = |idx: &Index| {
+                idx.labels()
+                    .iter()
+                    .any(|l| matches!(l, IndexLabel::Bool(_)))
+            };
+            let has_number = |idx: &Index| {
+                idx.labels()
+                    .iter()
+                    .any(|l| matches!(l, IndexLabel::Int64(_) | IndexLabel::Float64(_)))
+            };
+            if (has_bool(&source) && has_number(&flat)) || (has_bool(&flat) && has_number(&source))
+            {
+                return Err(not_implemented(
+                    "reindex(level=...) with mixed boolean and numeric labels",
+                ));
+            }
+            let (normalized, joined, numeric) = alignment_join_inputs(target.py(), &source, &flat)?;
+            if normalized.labels() != source.labels() {
+                return Err(not_implemented(
+                    "reindex(level=...) with a lossy numeric key conversion",
+                ));
+            }
+            flat = joined;
+            if let (Some(left), Some(right)) = (source.tz(), flat.tz()) {
+                if left != right {
+                    flat = flat.with_tz(Some("UTC")).map_err(index_error_to_py)?;
+                }
+            } else if numeric.is_none() && source.dtype() != flat.dtype() {
+                flat = index_in_dtype(flat, "object");
+            }
+            // A monotonic join with exactly the existing numeric catalog
+            // returns no left indexer. pandas then takes the source level
+            // as-is, including its dtype, after sorting the rows by code.
+            if source.is_monotonic_increasing()
+                && matches!(
+                    source.labels().first(),
+                    Some(IndexLabel::Int64(_) | IndexLabel::Float64(_))
+                )
+                && source.labels() == flat.labels()
+            {
+                flat = source;
+            }
+        }
     }
-    let values = |l: usize| -> PyResult<Vec<IndexLabel>> {
-        Ok(multi
-            .get_level_values(l)
-            .map_err(index_error_to_py)?
-            .labels()
-            .to_vec())
-    };
-    let outer: Vec<Vec<usize>> = (0..level)
-        .map(|l| {
-            let labels = values(l)?;
-            let mut sorted = labels.clone();
-            sorted.sort();
-            sorted.dedup();
-            Ok(labels
-                .iter()
-                .map(|label| sorted.partition_point(|value| value < label))
-                .collect())
+    multi
+        .reindex_level(&flat, position)
+        .map_err(|error| match error {
+            fp_index::IndexError::InvalidArgument(message)
+                if message.contains("non-unique index")
+                    || message.starts_with("reindex(level=...)") =>
+            {
+                PyErr::new::<pyo3::exceptions::PyNotImplementedError, _>(message)
+            }
+            other => index_error_to_py(other),
         })
-        .collect::<PyResult<_>>()?;
-    let joined = values(level)?;
-    let mut rows: Vec<(Vec<usize>, usize)> = joined
-        .iter()
-        .enumerate()
-        .filter_map(|(row, label)| {
-            let &place = at.get(label)?;
-            let mut key: Vec<usize> = outer.iter().map(|ranks| ranks[row]).collect();
-            key.push(place);
-            Some((key, row))
-        })
-        .collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(rows
-        .into_iter()
-        .map(|(_, row)| i64::try_from(row).unwrap_or(i64::MAX))
-        .collect())
+}
+
+fn check_level_reindex_axis(source: &MultiIndex, positions: &[usize]) -> PyResult<()> {
+    if !positions.is_empty() && !source.is_unique() {
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+            "cannot reindex on an axis with duplicate labels",
+        ));
+    }
+    Ok(())
 }
 
 /// pandas' `reset_index(col_level=, col_fill=)` over MultiIndex columns:
