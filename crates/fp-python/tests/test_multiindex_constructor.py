@@ -288,3 +288,32 @@ def test_reindex_identical_numeric_catalog_dtype(labels):
     expected, expected_rows = run(pd)
     assert_multiindex(actual, expected)
     np.testing.assert_array_equal(rows, expected_rows, strict=True)
+
+
+@pytest.mark.parametrize("unsigned,signed,target", [
+    ("uint32", "int8", [3, 1]),
+    ("uint8", "int16", [255, 0, 4]),
+    ("uint8", "int16", [256, 4]),
+    ("uint16", "int64", [65537, 4]),
+    ("uint32", "int64", [2**32 + 1, 4]),
+    ("uint8", "int8", [-1, 4]),
+    ("uint32", "int64", [-1, 4, 2**32]),
+    ("uint64", "int8", [-1, 4]),
+    ("uint64", "int64", [2**63 - 1, 4]),
+])
+def test_reindex_unsigned_catalog_signed_target(unsigned, signed, target):
+    def run(mod):
+        idx = mod.MultiIndex(levels=[mod.Index([4, 0, 3, 1], dtype=unsigned), ["x"]],
+                             codes=[[2, 0, 1, 3, 0], [0] * 5])
+        return idx.reindex(mod.Index(target, dtype=signed), level=0)
+
+    actual, rows = run(fpd)
+    expected, expected_rows = run(pd)
+    assert_multiindex(actual, expected)
+    np.testing.assert_array_equal(rows, expected_rows, strict=True)
+
+
+def test_reindex_refuses_duplicate_catalog_from_unsigned_wrap():
+    index = fpd.MultiIndex.from_product([fpd.Index([0, 1], dtype="uint8"), ["x"]])
+    with pytest.raises(NotImplementedError, match="collide after unsigned conversion"):
+        index.reindex([256, 0], level=0)

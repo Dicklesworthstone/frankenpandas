@@ -68753,7 +68753,7 @@ fn reindex_multi_level(
             ));
         }
         if !flat.is_unique() {
-            return Err(not_implemented(
+            return Err(PyErr::new::<pyo3::exceptions::PyNotImplementedError, _>(
                 "Index._join_level on non-unique index is not implemented",
             ));
         }
@@ -68795,6 +68795,40 @@ fn reindex_multi_level(
                 return Err(not_implemented(
                     "reindex(level=...) with mixed boolean and numeric labels",
                 ));
+            }
+            // pandas downcasts a nonnegative signed target to the left's
+            // unsigned dtype before joining, including NumPy's width wrap.
+            if let Some(width) = source.width().filter(|width| width.is_unsigned())
+                && matches!(flat.dtype(), "int8" | "int16" | "int32" | "int64")
+            {
+                if flat
+                    .labels()
+                    .iter()
+                    .all(|label| matches!(label, IndexLabel::Int64(i) if *i >= 0))
+                {
+                    if flat
+                        .labels()
+                        .iter()
+                        .any(|label| matches!(label, IndexLabel::Int64(i) if !width.holds_int(*i)))
+                    {
+                        let wrapped = flat
+                            .labels()
+                            .iter()
+                            .map(|label| label.exact_int().and_then(|i| width.wrap_int(i)))
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or_else(|| not_implemented("unsigned level index conversion"))?;
+                        flat = Index::from_i64_values(wrapped);
+                        if !flat.is_unique() {
+                            return Err(not_implemented(
+                                "reindex(level=...) with labels that collide after unsigned conversion",
+                            ));
+                        }
+                    }
+                    flat = flat.with_width(width);
+                } else if width == NumericWidth::UInt64 {
+                    // No integer dtype spans negative int64 and uint64.
+                    flat = index_in_dtype(flat, "object");
+                }
             }
             let (normalized, joined, numeric) = alignment_join_inputs(target.py(), &source, &flat)?;
             if normalized.labels() != source.labels() {
