@@ -26045,6 +26045,13 @@ impl MultiIndex {
     }
 
     fn reported_catalog_for(level: &Level, missing_is_a_level: bool) -> Vec<IndexLabel> {
+        if let Some(catalog) = level.declared_catalog() {
+            return catalog
+                .iter()
+                .filter(|label| missing_is_a_level || !label.is_missing())
+                .cloned()
+                .collect();
+        }
         if let Some(categories) = &level.categories {
             let present: FxHashMap<&IndexLabel, ()> = level
                 .codes()
@@ -26061,14 +26068,7 @@ impl MultiIndex {
             }
             return catalog;
         }
-        match level.declared_catalog() {
-            Some(catalog) => catalog
-                .iter()
-                .filter(|label| missing_is_a_level || !label.is_missing())
-                .cloned()
-                .collect(),
-            None => Self::level_catalog(level),
-        }
+        Self::level_catalog(level)
     }
 
     /// Level `level`'s declared catalog (a stack's levels: the frame's
@@ -51017,6 +51017,35 @@ mod native_snapshot_tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn declared_categorical_level_order_is_independent_of_category_order() {
+        let categories = IndexCategories {
+            categories: vec![text("unused"), text("a"), text("b")],
+            ordered: true,
+        };
+        let index = MultiIndex::from_coded_levels(
+            vec![vec![text("b"), text("a"), text("unused")]],
+            vec![vec![0, 1, 0]],
+        )
+        .unwrap()
+        .with_level_categories(0, Some(categories.clone()))
+        .unwrap()
+        .with_level_order_declared(0, true);
+        assert_eq!(
+            index.levels()[0].labels(),
+            &[text("b"), text("a"), text("unused")]
+        );
+        assert_eq!(index.codes()[0], vec![0, 1, 0]);
+        assert_eq!(index.levels()[0].categories(), Some(&categories));
+        assert_eq!(
+            index.slice_rows(0, 0).unwrap().levels()[0].labels(),
+            index.levels()[0].labels()
+        );
+        let sorted = index.with_sorted_levels();
+        assert_eq!(sorted.levels()[0].labels(), categories.categories);
+        assert_eq!(sorted.codes()[0], vec![2, 1, 2]);
     }
 
     #[test]
