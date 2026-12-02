@@ -592,3 +592,61 @@ def test_selected_ohlc_rejects_text_prices():
     with pytest.raises(fpd.errors.DataError) as actual:
         run(fpd)
     assert str(actual.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("sort", [True, False])
+@pytest.mark.parametrize("selected", [True, False])
+@pytest.mark.parametrize("labels", [["y", None, "x", "y"], [None, None], ["y", "x"]])
+@pytest.mark.parametrize("op", ["sum", "size", "mean", "ohlc", "ngroup", "descending", "shift"])
+def test_single_category_retains_missing_group_and_unused_categories(sort, selected, labels, op):
+    def run(module):
+        frame = module.DataFrame({
+            "key": module.Categorical(labels, categories=["z", "x", "a", "y"], ordered=True),
+            "price": list(range(1, len(labels) + 1)),
+        })
+        options = {"dropna": False, "observed": False, "sort": sort}
+        groups = (frame.groupby("key", **options)["price"] if selected
+                  else frame["price"].groupby(frame["key"], **options))
+        return groups.ngroup(False) if op == "descending" else getattr(groups, op)()
+
+    _result(run(fpd), run(pd))
+
+
+@pytest.mark.parametrize("sort", [True, False])
+def test_iteration_visits_unused_categories_and_kept_na_once(sort):
+    def run(module):
+        key = module.Categorical(["y", None, "x", "y"], categories=["z", "x", "a", "y"])
+        frame = module.DataFrame({"key": key, "price": [3, 5, 7, 11]})
+        groups = frame.groupby("key", observed=False, sort=sort, dropna=False)["price"]
+        return [(label, series.tolist()) for label, series in groups]
+
+    actual, expected = run(fpd), run(pd)
+    assert len(actual) == len(expected)
+    for (key, rows), (expected_key, expected_rows) in zip(actual, expected):
+        _cell(key, expected_key)
+        assert rows == expected_rows
+
+
+@pytest.mark.parametrize("sort", [True, False])
+def test_missing_category_key_observers_match_pandas(sort):
+    def grouped(module):
+        key = module.Categorical(["y", None, "x", "y"], categories=["z", "x", "a", "y"])
+        frame = module.DataFrame({"key": key, "price": [3, 5, 7, 11]})
+        return frame.groupby("key", observed=False, sort=sort, dropna=False)["price"]
+
+    actual, expected = grouped(fpd), grouped(pd)
+    assert actual.ngroups == expected.ngroups
+    assert list(actual.indices) == list(expected.indices)
+    for key in expected.indices:
+        np.testing.assert_array_equal(actual.indices[key], expected.indices[key])
+    for op in [lambda g: g.groups, lambda g: g.idxmin(), lambda g: g.idxmax()]:
+        with pytest.raises(ValueError) as oracle:
+            op(expected)
+        with pytest.raises(ValueError) as error:
+            op(actual)
+        assert str(error.value) == str(oracle.value)
+    for key in [float("nan"), "z"]:
+        with pytest.raises(KeyError):
+            expected.get_group(key)
+        with pytest.raises(KeyError):
+            actual.get_group(key)

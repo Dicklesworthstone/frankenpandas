@@ -42026,15 +42026,6 @@ impl PySeries {
             }
         };
         refuse_unhashable_keys(py, by_series.column())?;
-        let unused = if by_series.column().categorical().is_some() {
-            let keys = by_series.to_frame(Some("key")).map_err(frame_error_to_py)?;
-            check_category_keys(py, &keys, &["key".to_owned()], observed)?
-        } else {
-            Vec::new()
-        };
-        // observed=False over a category key: value_counts answers its every
-        // category (br-frankenpandas-oe9l6).
-        let all_categories = observed != Some(true) && by_series.column().categorical().is_some();
         let (series, by) = if self.inner.index() != by_series.index()
             && !self.inner.index().has_duplicates()
             && !by_series.index().has_duplicates()
@@ -42058,15 +42049,21 @@ impl PySeries {
         } else {
             (self.inner.clone(), by_series)
         };
-        let (by, groups) = if dropna {
-            (by, None)
-        } else if unused.is_empty() {
-            let (codes, groups) = missing_key_groups(&by, sort)?;
-            (codes, Some(groups))
+        let unused = if by.column().categorical().is_some() {
+            let keys = by.to_frame(Some("key")).map_err(frame_error_to_py)?;
+            check_category_keys(py, &keys, &["key".to_owned()], observed)?
         } else {
-            return Err(not_implemented(
-                "Series.groupby(dropna=False) by a category key with unused categories",
-            ));
+            Vec::new()
+        };
+        // observed=False over a category key: value_counts answers its every
+        // category (br-frankenpandas-oe9l6).
+        let all_categories = observed != Some(true) && by.column().categorical().is_some();
+        let keep_original_key = dropna || (!unused.is_empty() && !by.column().has_any_missing());
+        let (by, groups, unused) = if keep_original_key {
+            (by, None, unused)
+        } else {
+            let (codes, groups, unused) = missing_key_groups(&by, sort, unused)?;
+            (codes, Some(groups), unused)
         };
         PySeriesGroupBy {
             series,
@@ -82513,18 +82510,19 @@ impl PyGroupBy {
         };
         let series = column(name)?;
         let key = match self.by.as_slice() {
-            [key] if self.dropna => key,
+            [key]
+                if self.dropna
+                    || (!self.unused.is_empty()
+                        && self.df.column(key).is_some_and(|column| !column.has_any_missing())) =>
+            {
+                key
+            }
             // Several keys, or a missing key kept as a group (dropna=False):
             // group the column by each row's group code, whose groups the
             // frame groupby orders (sort, dropna) and labels, with their
             // MultiIndex over several keys
             // (br-frankenpandas-rc0923-epic-rust-parity-bugs-4qg5w.9).
             by => {
-                if !self.unused.is_empty() {
-                    return Err(not_implemented(
-                        "selecting a column from DataFrame.groupby(dropna=False) by a category key with unused categories",
-                    ));
-                }
                 let (codes, groups) = self
                     .grouped()
                     .and_then(|gb| gb.group_codes())
@@ -82533,15 +82531,15 @@ impl PyGroupBy {
                     ([_], [name]) => groups.set_names(name.clone()),
                     _ => groups,
                 };
-                // One category key's groups are a CategoricalIndex
-                // (br-frankenpandas-vriq2).
-                let groups = match by {
-                    [key] => self
-                        .df
-                        .column(key)
-                        .and_then(|column| group_categorized_index(&groups, column))
-                        .unwrap_or(groups),
-                    _ => groups,
+                let (codes, groups, unused) = match by {
+                    [key] => complete_category_codes(
+                        codes,
+                        groups,
+                        column(key)?.column(),
+                        self.sort,
+                        self.unused.clone(),
+                    )?,
+                    _ => (codes, groups, Vec::new()),
                 };
                 return Ok(PySeriesGroupBy {
                     series,
@@ -82550,7 +82548,7 @@ impl PyGroupBy {
                     sort: self.sort,
                     as_index: self.as_index,
                     groups: Some(groups),
-                    unused: Vec::new(),
+                    unused,
                     category_product: self.category_product.clone(),
                     all_categories: self.all_categories,
                     group_keys: self.group_keys,
@@ -84908,7 +84906,11 @@ pub struct PySeriesGroupBy {
 /// group of its own, last when `sort`), and those groups as an index named
 /// after the key: the several-key form of a SeriesGroupBy, whose `groups`
 /// relabel each per-group result.
-fn missing_key_groups(by: &Series, sort: bool) -> PyResult<(Series, Index)> {
+fn missing_key_groups(
+    by: &Series,
+    sort: bool,
+    unused: Vec<Scalar>,
+) -> PyResult<(Series, Index, Vec<Scalar>)> {
     let keys = by.to_frame(Some("key")).map_err(frame_error_to_py)?;
     let (codes, groups) = keys
         .groupby_full_options(&["key"], true, sort, false)
@@ -84916,12 +84918,58 @@ fn missing_key_groups(by: &Series, sort: bool) -> PyResult<(Series, Index)> {
         .map_err(frame_error_to_py)?;
     let name = by.name();
     let groups = groups.set_names((!name.is_empty()).then_some(name));
-    // A category key's groups are a CategoricalIndex (br-frankenpandas-vriq2).
-    let groups = group_categorized_index(&groups, by.column()).unwrap_or(groups);
+    let (codes, groups, unused) = complete_category_codes(codes, groups, by.column(), sort, unused)?;
     Ok((
         Series::new("", by.index().clone(), codes).map_err(frame_error_to_py)?,
         groups,
+        unused,
     ))
+}
+
+/// Complete a retained-NA grouper's code space. Kernels see regular integer
+/// codes even for a missing key. Reductions can append empty groups by code,
+/// then translate all rows through the same typed CategoricalIndex.
+fn complete_category_codes(
+    codes: Column,
+    groups: Index,
+    key: &Column,
+    sort: bool,
+    unused: Vec<Scalar>,
+) -> PyResult<(Column, Index, Vec<Scalar>)> {
+    let Some(meta) = key.categorical() else {
+        return Ok((codes, groups, unused));
+    };
+    if unused.is_empty() {
+        let index = group_categorized_index(&groups, key).unwrap_or(groups);
+        return Ok((codes, index, unused));
+    }
+    let observed = groups.len();
+    let mut labels = groups.labels().to_vec();
+    labels.extend(unused.iter().map(scalar_to_index_label_converter));
+    let mut index = Index::new(labels).set_names(groups.name());
+    let mut ranks: Vec<usize> = (0..index.len()).collect();
+    let codes = if sort {
+        let order = category_order(meta, &index);
+        for (position, &old) in order.iter().enumerate() {
+            ranks[old] = position;
+        }
+        index = index.take(&order);
+        // group_codes with dropna=False assigned an integer to every row.
+        let values = codes.as_i64_slice().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("expected integer group codes")
+        })?;
+        Column::from_i64_values_owned(
+            values.iter().map(|&old| ranks[old as usize] as i64).collect(),
+        )
+    } else {
+        codes
+    };
+    let index = group_categorized_index(&index, key).unwrap_or(index);
+    let unused = ranks[observed..]
+        .iter()
+        .map(|&rank| Scalar::Int64(rank as i64))
+        .collect();
+    Ok((codes, index, unused))
 }
 
 /// Group codes are dense over observed groups. pandas reverses those codes
@@ -85034,6 +85082,7 @@ impl PySeriesGroupBy {
             &format!("SeriesGroupBy.{op}"),
             &[("axis", matches!(axis, None | Some(0)))],
         )?;
+        self.observed_only(op)?;
         let gb = self.grouped()?;
         let res = if op == "idxmax" {
             gb.idxmax()
@@ -85447,7 +85496,7 @@ impl PySeriesGroupBy {
         let product_missing = self.category_product.as_ref().is_some_and(|product| {
             product.has_unobserved(self.groups.as_ref().map_or(0, Index::len))
         });
-        if product_missing && matches!(op, "idxmin" | "idxmax") {
+        if (product_missing || !self.unused.is_empty()) && matches!(op, "idxmin" | "idxmax") {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
                 "Can't get {op} of an empty group due to unobserved categories. Specify observed=True in groupby instead."
             )));
@@ -86043,6 +86092,11 @@ impl PySeriesGroupBy {
         // groupby(sort=False) pairs, a categorical key's too - which
         // per_group then keeps; a sorted categorical key's groups per_group
         // orders by its categories (br-frankenpandas-rc14i).
+        if self.groups.is_some() && !self.unused.is_empty() {
+            // This kernel needs the category catalog of the grouping column
+            // to produce zero counts for its unused (category, value) pairs.
+            self.observed_only("value_counts")?;
+        }
         let emission = match (self.sort, self.by.column().categorical()) {
             (false, _) => fp_frame::ValueCountsOrder::PairsFirstSeen,
             (true, None) => fp_frame::ValueCountsOrder::GroupsSorted,
@@ -86497,6 +86551,11 @@ impl PySeriesGroupBy {
                     .collect::<PyResult<Vec<_>>>()?,
                 Err(_) => vec![py_to_index_label(name)?],
             };
+            if this.groups.as_ref().is_some_and(|axis| axis.categories().is_some())
+                && matches!(wanted.as_slice(), [key] if key.is_missing())
+            {
+                return Err(pyo3::exceptions::PyKeyError::new_err(name.clone().unbind()));
+            }
             let groups = this.ordered_groups(false)?;
             let levels = this.key_levels(&groups);
             let Some((_, positions)) = groups
@@ -86529,7 +86588,7 @@ impl PySeriesGroupBy {
     /// `for key, group in sgb`: each group's key (a tuple over several keys)
     /// and its values, in group order, as pandas; it raised TypeError.
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let groups = self.ordered_groups(false)?;
+        let groups = self.ordered_groups(true)?;
         let mut pairs = Vec::new();
         for ((_, positions), parts) in groups.iter().zip(self.key_levels(&groups)) {
             let key = group_key_object(py, &parts, true)?;
@@ -86548,6 +86607,15 @@ impl PySeriesGroupBy {
     /// by a tuple over several keys (it was refused; br-frankenpandas-86mgd).
     #[getter]
     fn groups(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        // pandas 2.2 constructs a categorical from the group labels here;
+        // a retained NA is legal as a group, but not as a category.
+        if self.groups.as_ref().is_some_and(|axis| {
+            axis.categories().is_some() && axis.labels().iter().any(IndexLabel::is_missing)
+        }) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Categorical categories cannot be null",
+            ));
+        }
         let groups = self.ordered_groups(true)?;
         groups_dict(
             py,
@@ -86560,7 +86628,13 @@ impl PySeriesGroupBy {
     /// pandas' `gb.indices`: each group's row positions, in group order.
     #[getter]
     fn indices(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        let groups = self.ordered_groups(true)?;
+        let mut groups = self.ordered_groups(true)?;
+        // indices is the categorical key's reverse index, which excludes
+        // NA even though reductions and iteration include that group.
+        if let Some(axis) = self.groups.as_ref().filter(|axis| axis.categories().is_some()) {
+            groups.retain(|(code, _)| !matches!(code, IndexLabel::Int64(i)
+                if axis.labels().get(*i as usize).is_some_and(IndexLabel::is_missing)));
+        }
         groups_dict(py, &groups, &self.key_levels(&groups), None)
     }
 
@@ -86945,12 +87019,20 @@ impl PySeriesGroupBy {
     fn ngroup(&self, ascending: Option<bool>) -> PyResult<PySeries> {
         let ascending = ascending.unwrap_or(true);
         if let Some(groups) = &self.groups {
-            return ngroup_from_codes(
-                self.series.index(),
-                self.by.column(),
-                groups.len(),
-                ascending,
-            );
+            // ngroup ranks only observed codes even if unused categories sit
+            // between them. Descending counts from the full group count.
+            let ranked;
+            let codes = if self.unused.is_empty() || !self.sort {
+                self.by.column()
+            } else {
+                let keys = self.by.to_frame(Some("key")).map_err(frame_error_to_py)?;
+                (ranked, _) = keys
+                    .groupby_full_options(&["key"], true, true, false)
+                    .and_then(|grouped| grouped.group_codes())
+                    .map_err(frame_error_to_py)?;
+                &ranked
+            };
+            return ngroup_from_codes(self.series.index(), codes, groups.len(), ascending);
         }
         if !self.sort && self.unused.is_empty() && !self.series.is_empty() {
             let inner = self
@@ -87006,9 +87088,10 @@ impl PySeriesGroupBy {
             return Err(PyErr::new::<DataError, _>("No numeric types to aggregate"));
         }
         let prices = self.grouped()?.ohlc().map_err(frame_error_to_py)?;
-        let prices = self.label_group_frame(self.ordered_group_frame(prices)?)?;
+        let prices = self.ordered_group_frame(prices)?;
 
         if let Some(product) = &self.category_product {
+            let prices = self.label_group_frame(prices)?;
             // A product expands the observed prices by reindexing. With
             // as_index=False pandas first drops the in-axis keys from the
             // four price columns (usually a KeyError), then reinserts them.
@@ -87060,9 +87143,11 @@ impl PySeriesGroupBy {
             let mut labels = prices.index().labels().to_vec();
             labels.extend(self.unused.iter().map(scalar_to_index_label_converter));
             let mut index = Index::new(labels).set_names(prices.index().name());
-            if self.sort
-                && let Some(meta) = key.categorical()
-            {
+            if self.groups.is_some() {
+                // Kept NA + unused categories: rank is already the position
+                // in the complete group axis, in either sort order.
+                index = Index::default_range(index.len());
+            } else if self.sort && let Some(meta) = key.categorical() {
                 index = index.take(&category_order(meta, &index));
             }
             let positions = prices.index().get_indexer(&index);
@@ -87088,6 +87173,7 @@ impl PySeriesGroupBy {
             )
             .map_err(frame_error_to_py)?
         };
+        let prices = self.label_group_frame(prices)?;
         let inner = match group_categorized_index(prices.index(), key) {
             Some(index) => prices.with_index(index).map_err(frame_error_to_py)?,
             None => prices,
