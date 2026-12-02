@@ -347,3 +347,38 @@ def test_integral_float_column_lookup_is_exact(source, target):
         for module in (pd, fpd):
             with pytest.raises(KeyError):
                 _frame(module, source)[target]
+
+
+@pytest.mark.parametrize("name,incoming", [(0, "0"), ("0", 0), (2, 2.0), (2.0, 2),
+                                          (2**53 + 1, float(2**53)), ("x", "x")])
+@pytest.mark.parametrize("rhs", ["frame", "series"])
+@pytest.mark.parametrize("options", [{}, {"overwrite": False}, {"filter_func": np.isnan}])
+def test_update_aligns_values_by_typed_column_and_row_labels(name, incoming, rhs, options):
+    def updated(module):
+        frame = module.DataFrame({name: [3.0, np.nan, 1.0], "keep": [7, 8, 9]}, index=["a", "b", "c"])
+        values = module.Series([42.0, 31.0], index=["c", "b"], name=incoming)
+        frame.update(values.to_frame() if rhs == "frame" else values, **options)
+        return frame
+
+    _assert_same(updated(fpd), updated(pd))
+
+
+@pytest.mark.parametrize("lhs", [0, "0"])
+def test_update_unnamed_series_only_matches_the_integer_label_zero(lhs):
+    def updated(module):
+        frame = module.DataFrame({lhs: [11, 12]})
+        frame.update(module.Series([101, 202]))
+        return frame
+
+    _assert_same(updated(fpd), updated(pd))
+
+
+def test_update_textual_alias_avoids_false_overlap_and_keeps_unmatched_dtype():
+    def updated(module):
+        frame = module.DataFrame({5: module.Series(["x", None], dtype="string"), "keep": [1, 2]})
+        incoming = module.DataFrame({"5": ["wrong", "values"]})
+        frame.update(incoming, errors="raise")
+        frame.update(incoming)
+        return frame[5].dropna().tolist(), str(frame[5].dtype), frame["keep"].tolist()
+
+    assert updated(fpd) == updated(pd)

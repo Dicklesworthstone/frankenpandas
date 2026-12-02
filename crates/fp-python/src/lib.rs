@@ -11058,25 +11058,7 @@ fn frame_column_name_for(frame: &DataFrame, key: &Bound<'_, PyAny>) -> Option<St
     } else {
         py_to_index_label(key).ok()?
     };
-    frame_column_key_for_label(frame, &label)
-}
-
-/// Resolve a flat pandas label to a storage key. Exact label equality also
-/// guards the alternate numeric spelling against rounding beyond 2^53.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn frame_column_key_for_label(frame: &DataFrame, label: &IndexLabel) -> Option<String> {
-    let found = |key: String| {
-        (frame.column(&key).is_some() && frame.column_label(&key) == *label).then_some(key)
-    };
-    found(fp_frame::column_key(label)).or_else(|| match label {
-        IndexLabel::Int64(value) => found(fp_frame::column_key(&IndexLabel::Float64(
-            fp_index::OrderedF64(*value as f64),
-        ))),
-        IndexLabel::Float64(value) if value.0.fract() == 0.0 => {
-            found((value.0 as i64).to_string())
-        }
-        _ => None,
-    })
+    frame.column_key_for_label(&label)
 }
 
 /// The column names a `by=` / `columns=` / `keys=` / `.loc` column argument
@@ -62638,7 +62620,7 @@ impl PyDataFrame {
             } else {
                 col_labels
                     .iter()
-                    .map(|label| frame_column_key_for_label(&self.inner, label))
+                    .map(|label| self.inner.column_key_for_label(label))
                     .collect()
             };
             let gap = sources.iter().any(Option::is_none);
@@ -63591,16 +63573,7 @@ impl PyDataFrame {
         let other = if let Ok(frame) = other.extract::<PyRef<'_, PyDataFrame>>() {
             frame.inner.clone()
         } else if let Ok(series) = other.extract::<PyRef<'_, PySeries>>() {
-            let named = series.inner.name().clone();
-            let key = if named == LabelName::default() {
-                fp_frame::column_key(&IndexLabel::Int64(0))
-            } else {
-                named.to_string()
-            };
-            series
-                .inner
-                .to_frame(Some(&key))
-                .map_err(frame_error_to_py)?
+            series.to_frame(None)?.inner
         } else {
             return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(format!(
                 "'{}' object is not an instance of 'DataFrame'",
@@ -63615,7 +63588,9 @@ impl PyDataFrame {
         let rows = self.inner.index().labels().to_vec();
         let mut out = self.inner.clone();
         for name in self.inner.column_names() {
-            let (Some(this), Some(that)) = (self.inner.column(name), other.column(name)) else {
+            let (Some(this), Some(that)) =
+                (self.inner.column(name), other.column_matching(&self.inner, name))
+            else {
                 continue;
             };
             let that = Series::new(name.as_str(), other.index().clone(), that.clone())

@@ -89896,6 +89896,40 @@ impl DataFrame {
         self.column_order.label(name)
     }
 
+    /// Resolve a flat pandas label to a storage key. Exact label equality also
+    /// guards the alternate numeric spelling against rounding beyond 2^53.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    pub fn column_key_for_label(&self, label: &IndexLabel) -> Option<String> {
+        let found = |key: String| {
+            (self.column(&key).is_some() && self.column_label(&key) == *label).then_some(key)
+        };
+        found(column_key(label)).or_else(|| match label {
+            IndexLabel::Int64(value) => found(column_key(&IndexLabel::Float64(
+                fp_index::OrderedF64(*value as f64),
+            ))),
+            IndexLabel::Float64(value) if value.0.fract() == 0.0 => {
+                found((value.0 as i64).to_string())
+            }
+            _ => None,
+        })
+    }
+
+    /// Return the column corresponding to `source`'s column keyed by `name`.
+    /// Flat axes match by typed label, so the text "0" cannot update column
+    /// 0. Plain string axes and hierarchical column keys use the stored name.
+    #[must_use]
+    pub fn column_matching(&self, source: &Self, name: &str) -> Option<&Column> {
+        if self.column_multiindex.is_some()
+            || source.column_multiindex.is_some()
+            || (!self.column_order.has_typed_labels() && !source.column_order.has_typed_labels())
+        {
+            return self.column(name);
+        }
+        let key = self.column_key_for_label(&source.column_label(name))?;
+        self.column(&key)
+    }
+
     /// The name a Series of the column keyed `name` takes: its typed label
     /// (`DataFrame([[1, 2]])[0].name` is the integer 0).
     #[must_use]
@@ -102910,8 +102944,7 @@ impl DataFrame {
             numbers(column)
                 && column.len() == n
                 && other
-                    .columns
-                    .get(name)
+                    .column_matching(self, name)
                     .is_none_or(|theirs| theirs.len() == other.index.len() && numbers(theirs))
         };
         // Each row's row of `other`: its own over one index, else its
@@ -102929,7 +102962,7 @@ impl DataFrame {
             };
             let computed = self.par_map_columns(&self.column_order, |name| {
                 let ours = &self.columns[name];
-                Ok(match other.columns.get(name) {
+                Ok(match other.column_matching(self, name) {
                     // One index, all-valid ints both: it is that column.
                     Some(theirs)
                         if same_index
@@ -102976,29 +103009,29 @@ impl DataFrame {
 
         for col_name in &self.column_order {
             let self_col = &self.columns[col_name];
-            let new_vals: Vec<Scalar> = if let Some(other_col) = other.columns.get(col_name) {
-                self.index
-                    .labels()
-                    .iter()
-                    .enumerate()
-                    .map(|(i, label)| {
-                        let other_at = if positional {
-                            Some(i)
-                        } else {
-                            other_idx_map.get(label).copied()
-                        };
-                        if let Some(other_i) = other_at {
-                            let other_val = &other_col.values()[other_i];
-                            if !other_val.is_missing() {
-                                return other_val.clone();
-                            }
-                        }
-                        self_col.values()[i].clone()
-                    })
-                    .collect()
-            } else {
-                self_col.values().to_vec()
+            let Some(other_col) = other.column_matching(self, col_name) else {
+                result_cols.insert(col_name.clone(), self_col.clone());
+                continue;
             };
+            let new_vals: Vec<Scalar> = self.index
+                .labels()
+                .iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    let other_at = if positional {
+                        Some(i)
+                    } else {
+                        other_idx_map.get(label).copied()
+                    };
+                    if let Some(other_i) = other_at {
+                        let other_val = &other_col.values()[other_i];
+                        if !other_val.is_missing() {
+                            return other_val.clone();
+                        }
+                    }
+                    self_col.values()[i].clone()
+                })
+                .collect();
             // A narrow column keeps its width where pandas does (int8 / float32
             // updated came back int64 / float64; br-frankenpandas-skv4q).
             result_cols.insert(
