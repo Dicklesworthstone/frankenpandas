@@ -315,3 +315,35 @@ def test_isetitem_out_of_bounds_keeps_the_frame(position):
         return frame
 
     _assert_same(check(fpd), check(pd))
+
+
+@pytest.mark.parametrize(
+    "source,target",
+    [(0, "0"), ("0", 0), (True, "True"), (1, 1.0), (1.0, 1),
+     (2**53 + 1, float(2**53)), (float(2**53), 2**53 + 1)],
+)
+@pytest.mark.parametrize("fill", [None, -17])
+@pytest.mark.parametrize("rows", [None, ["c", "a", "b"]])
+def test_reindex_matches_typed_columns_and_fills_only_absent_labels(source, target, fill, rows):
+    def reindexed(module):
+        frame = _frame(module, source)
+        return frame.reindex(index=rows, columns=[target, "value", target], fill_value=fill)
+
+    _assert_same(reindexed(fpd), reindexed(pd))
+
+
+def test_reindex_refuses_unrepresentable_mixed_target_labels():
+    frame = _frame(fpd, 0)
+    with pytest.raises(NotImplementedError, match="keyed by the same text"):
+        frame.reindex(columns=[0, "0"])
+    _assert_same(frame, _frame(pd, 0))
+
+
+@pytest.mark.parametrize("source,target", [(float(2**53), 2**53 + 1), (2**53 - 1, float(2**53 - 1))])
+def test_integral_float_column_lookup_is_exact(source, target):
+    if source == target:
+        _assert_same(_frame(fpd, source)[target], _frame(pd, source)[target])
+    else:
+        for module in (pd, fpd):
+            with pytest.raises(KeyError):
+                _frame(module, source)[target]

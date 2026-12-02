@@ -11052,26 +11052,28 @@ fn index_arg_zone(obj: &Bound<'_, PyAny>) -> Option<String> {
 /// (0, 1.5, True, a Timestamp) the column carrying exactly that typed label -
 /// so `df[0]` finds `DataFrame([[1, 2]])`'s first column and `df['0']` does
 /// not (fvsao.32). None when no column carries it.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // whole numbers below 2^63
 fn frame_column_name_for(frame: &DataFrame, key: &Bound<'_, PyAny>) -> Option<String> {
     let label = if key.is_instance_of::<pyo3::types::PyString>() {
         IndexLabel::Utf8(key.extract::<String>().ok()?)
     } else {
         py_to_index_label(key).ok()?
     };
-    let found = |label: &IndexLabel| {
-        let name = fp_frame::column_key(label);
-        (frame.column(&name).is_some() && frame.column_label(&name) == *label).then_some(name)
+    frame_column_key_for_label(frame, &label)
+}
+
+/// Resolve a flat pandas label to a storage key. Exact label equality also
+/// guards the alternate numeric spelling against rounding beyond 2^53.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn frame_column_key_for_label(frame: &DataFrame, label: &IndexLabel) -> Option<String> {
+    let found = |key: String| {
+        (frame.column(&key).is_some() && frame.column_label(&key) == *label).then_some(key)
     };
-    // A number finds the equal number of the other kind, as pandas' Index
-    // lookup: df[1] the column 1.0, df[2.0] the column 2 (a KeyError;
-    // br-frankenpandas-qacqs). A bool is not a number here.
-    found(&label).or_else(|| match &label {
-        IndexLabel::Int64(value) => {
-            found(&IndexLabel::Float64(fp_index::OrderedF64(*value as f64)))
-        }
-        IndexLabel::Float64(value) if value.0.fract() == 0.0 && value.0.abs() < 9.2e18 => {
-            found(&IndexLabel::Int64(value.0 as i64))
+    found(fp_frame::column_key(label)).or_else(|| match label {
+        IndexLabel::Int64(value) => found(fp_frame::column_key(&IndexLabel::Float64(
+            fp_index::OrderedF64(*value as f64),
+        ))),
+        IndexLabel::Float64(value) if value.0.fract() == 0.0 => {
+            found((value.0 as i64).to_string())
         }
         _ => None,
     })
@@ -62405,7 +62407,7 @@ impl PyDataFrame {
         )?;
         let mut res = self.inner.clone();
         let mut row_target: Option<Index> = None;
-        let mut column_target: Option<Vec<String>> = None;
+        let mut column_target = None;
         // Only a MultiIndex participates in a level join. Flat rows still
         // use ordinary reindexing when a named level applies to the columns.
         let row_level = level.filter(|_| {
@@ -62624,28 +62626,38 @@ impl PyDataFrame {
                     })
                     .collect::<PyResult<_>>()?,
             };
+            if target_multi.is_none() {
+                refuse_index_labels_keyed_alike(&col_labels)?;
+            }
             let col_names: Vec<String> = col_labels.iter().map(fp_frame::column_key).collect();
-            let str_cols: Vec<&str> = col_names.iter().map(String::as_str).collect();
+            let sources: Vec<Option<String>> = if target_multi.is_some() {
+                col_names
+                    .iter()
+                    .map(|name| res.column(name).map(|_| name.clone()))
+                    .collect()
+            } else {
+                col_labels
+                    .iter()
+                    .map(|label| frame_column_key_for_label(&self.inner, label))
+                    .collect()
+            };
+            let gap = sources.iter().any(Option::is_none);
             res = res
-                .reindex_columns(&str_cols)
+                .reindex_columns_from(
+                    col_names
+                        .iter()
+                        .zip(&sources)
+                        .map(|(name, source)| (name.as_str(), source.as_deref())),
+                    fill.as_ref(),
+                )
                 .map_err(frame_error_to_py)?
                 .with_recorded_column_labels(col_labels);
-            if let Some(f) = &fill {
-                for name in col_names.iter().filter(|c| self.inner.column(c).is_none()) {
-                    let filled = Column::from_values(vec![f.clone(); res.len()]).map_err(|e| {
-                        PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string())
-                    })?;
-                    res = res
-                        .with_column(name.clone(), filled)
-                        .map_err(frame_error_to_py)?;
-                }
-            }
             if let Some(multi) = target_multi {
                 res = res
                     .with_columns_multiindex(Some(multi))
                     .map_err(frame_error_to_py)?;
             } else {
-                column_target = Some(col_names);
+                column_target = Some((col_names, gap));
             }
         }
         // Both axes changed over one numpy block: pandas takes the block
@@ -62653,13 +62665,13 @@ impl PyDataFrame {
         // label either target lacks promotes every column - an int frame
         // given a new column is float64 throughout, a bool one object (the
         // kept columns kept their dtype; br-frankenpandas-r8gr0).
-        if let (Some(rows), Some(names), None) = (&row_target, &column_target, method)
+        if let (Some(rows), Some((names, column_gap)), None) = (&row_target, &column_target, method)
             && self.inner.row_multiindex().is_none()
             && rows.labels() != self.inner.index().labels()
-            && names.iter().ne(self.inner.column_names())
+            && (*column_gap || names.iter().ne(self.inner.column_names()))
             && let Some(block) = reindex_block_promotion(&self.inner, fill.as_ref())
         {
-            let gap = names.iter().any(|name| self.inner.column(name).is_none())
+            let gap = *column_gap
                 || self
                     .inner
                     .index()

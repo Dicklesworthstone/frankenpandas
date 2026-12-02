@@ -102816,26 +102816,36 @@ impl DataFrame {
     /// but missing from the DataFrame are filled with NaN. Columns not in the
     /// new list are dropped. Order follows the provided list.
     pub fn reindex_columns(&self, new_columns: &[&str]) -> Result<Self, FrameError> {
+        self.reindex_columns_from(new_columns.iter().map(|&name| (name, Some(name))), None)
+    }
+
+    /// Gather columns by their resolved source keys under the target names.
+    /// A missing source key is a newly introduced column, even when its
+    /// target name happens to be the storage key of a differently typed label.
+    pub fn reindex_columns_from<'a>(
+        &self,
+        columns: impl ExactSizeIterator<Item = (&'a str, Option<&'a str>)>,
+        fill: Option<&Scalar>,
+    ) -> Result<Self, FrameError> {
         if self.columns.has_duplicates() {
             return Err(FrameError::CompatibilityRejected(
                 "cannot reindex on an axis with duplicate labels".to_string(),
             ));
         }
         let n = self.len();
-        let mut pairs = Vec::with_capacity(new_columns.len());
-        let mut col_order = Vec::with_capacity(new_columns.len());
+        let mut pairs = Vec::with_capacity(columns.len());
+        let mut col_order = Vec::with_capacity(columns.len());
 
-        for &col_name in new_columns {
-            let name = col_name.to_string();
-            if let Some(col) = self.columns.get(&name) {
-                pairs.push((name.clone(), col.clone()));
-            } else {
-                // A NaN column, typed: it was a Scalar a row, checked and
-                // packed (df.reindex(columns=[.., new]) 0.63x pandas;
-                // br-frankenpandas-x8x5k).
-                pairs.push((name.clone(), Column::from_f64_values(vec![f64::NAN; n])));
-            }
-            col_order.push(name);
+        for (name, source) in columns {
+            let column = match source.and_then(|key| self.columns.get(key)) {
+                Some(column) => column.clone(),
+                None => match fill {
+                    Some(value) => Column::from_values(vec![value.clone(); n])?,
+                    None => Column::from_f64_values(vec![f64::NAN; n]),
+                },
+            };
+            pairs.push((name.to_owned(), column));
+            col_order.push(name.to_owned());
         }
 
         let columns = ColumnStore::from_pairs(pairs);
