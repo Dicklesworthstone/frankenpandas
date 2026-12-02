@@ -11497,6 +11497,14 @@ pub enum AsofDirection {
     Nearest,
 }
 
+/// Maximum distance accepted by an as-of join. Integer IDs and nanosecond
+/// durations retain all 64 bits when passed through the Python binding.
+#[derive(Clone, Copy, Debug)]
+pub enum AsofTolerance {
+    Integer(i64),
+    Float(f64),
+}
+
 /// Options for asof merge operations.
 ///
 /// Matches pandas `merge_asof` parameters:
@@ -11685,9 +11693,12 @@ fn ensure_sorted_non_decreasing_datetime64(
     Ok(())
 }
 
-fn within_datetime64_tolerance(left: i64, right: i64, tolerance: Option<f64>) -> bool {
+fn within_datetime64_tolerance(left: i64, right: i64, tolerance: Option<AsofTolerance>) -> bool {
     match tolerance {
-        Some(tol) => ((left as i128 - right as i128).abs() as f64) <= tol,
+        Some(AsofTolerance::Integer(limit)) => limit >= 0 && left.abs_diff(right) <= limit as u64,
+        // The distance is integral. Floor the floating bound instead of
+        // rounding the distance, which can admit the next ID beyond 2^53.
+        Some(AsofTolerance::Float(limit)) => limit >= 0.0 && left.abs_diff(right) <= limit as u64,
         None => true,
     }
 }
@@ -11697,7 +11708,7 @@ fn compute_asof_matches_datetime64(
     right: Datetime64AsofKey<'_>,
     direction: AsofDirection,
     allow_exact_matches: bool,
-    tolerance: Option<f64>,
+    tolerance: Option<AsofTolerance>,
 ) -> Vec<Option<usize>> {
     let mut filtered_values = Vec::new();
     let mut filtered_positions = Vec::new();
@@ -11734,7 +11745,7 @@ fn compute_asof_matches_datetime64_prepared(
     right_valid_positions: Option<&[usize]>,
     direction: AsofDirection,
     allow_exact_matches: bool,
-    tolerance: Option<f64>,
+    tolerance: Option<AsofTolerance>,
 ) -> Vec<Option<usize>> {
     let right_source_position =
         |position: usize| right_valid_positions.map_or(position, |positions| positions[position]);
@@ -12005,6 +12016,27 @@ pub fn merge_asof_on_with_indexer(
     direction: AsofDirection,
     options: MergeAsofOptions,
 ) -> Result<(MergedDataFrame, Vec<Option<usize>>), JoinError> {
+    let tolerance = options.tolerance.map(AsofTolerance::Float);
+    merge_asof_on_with_tolerance(
+        left, right, left_on, right_on, direction, options, tolerance,
+    )
+}
+
+/// Return the merged rows and their matched right positions, using the
+/// supplied distance limit in place of `options.tolerance`.
+pub fn merge_asof_on_with_tolerance(
+    left: &fp_frame::DataFrame,
+    right: &fp_frame::DataFrame,
+    left_on: &str,
+    right_on: &str,
+    direction: AsofDirection,
+    mut options: MergeAsofOptions,
+    tolerance: Option<AsofTolerance>,
+) -> Result<(MergedDataFrame, Vec<Option<usize>>), JoinError> {
+    options.tolerance = tolerance.map(|limit| match limit {
+        AsofTolerance::Integer(value) => value as f64,
+        AsofTolerance::Float(value) => value,
+    });
     let invalid =
         |message: &str| JoinError::Frame(FrameError::CompatibilityRejected(message.to_owned()));
     let (left_by, right_by) = match (&options.by, &options.left_by, &options.right_by) {
@@ -12019,6 +12051,7 @@ pub fn merge_asof_on_with_indexer(
         return Err(invalid("left_by and right_by must be the same length"));
     }
     let keys = AsofKeys {
+        tolerance,
         left_on,
         right_on,
         left_by,
@@ -12035,6 +12068,7 @@ pub fn merge_asof_on_with_indexer(
 
 #[derive(Clone, Copy)]
 struct AsofKeys<'a> {
+    tolerance: Option<AsofTolerance>,
     left_on: &'a str,
     right_on: &'a str,
     left_by: &'a [String],
@@ -12072,7 +12106,7 @@ fn asof_simple_matches(
             right.key(),
             direction,
             options.allow_exact_matches,
-            options.tolerance,
+            keys.tolerance,
         ));
     }
     let left_vals = asof_numeric_values(left_key, "left", on)?;
@@ -12222,7 +12256,7 @@ fn asof_grouped_matches(
                 },
                 direction,
                 options.allow_exact_matches,
-                options.tolerance,
+                keys.tolerance,
             )
         } else {
             let group_right_vals: Vec<f64> = group_indices.iter().map(|&i| right_vals[i]).collect();
@@ -21148,7 +21182,7 @@ mod tests {
         right: super::Datetime64AsofKey<'_>,
         direction: super::AsofDirection,
         allow_exact_matches: bool,
-        tolerance: Option<f64>,
+        tolerance: Option<super::AsofTolerance>,
     ) -> Vec<Option<usize>> {
         let mut right_valid_values = Vec::new();
         let mut right_valid_positions = Vec::new();
@@ -21201,7 +21235,7 @@ mod tests {
                 super::AsofDirection::Nearest,
             ] {
                 for allow_exact_matches in [false, true] {
-                    for tolerance in [None, Some(7.0)] {
+                    for tolerance in [None, Some(super::AsofTolerance::Float(7.0))] {
                         assert_eq!(
                             super::compute_asof_matches_datetime64(
                                 left_key,
@@ -21864,6 +21898,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn merge_asof_respects_exact_integer_distance_limits() {
+        let frame = |values: Vec<i64>| {
+            fp_frame::DataFrame::from_dict(
+                &["t", "g"],
+                vec![
+                    ("g", vec![Scalar::Int64(1); values.len()]),
+                    ("t", values.into_iter().map(Scalar::Int64).collect()),
+                ],
+            )
+            .unwrap()
+        };
+        let limit = (1_i64 << 53) + 3;
+        let left = frame(vec![-limit - 1, -limit, limit, limit + 1]);
+        let right = frame(vec![0]);
+        for by in [None, Some(vec!["g".to_owned()])] {
+            let opts = super::MergeAsofOptions {
+                by,
+                ..Default::default()
+            };
+            let (_, positions) = super::merge_asof_on_with_tolerance(
+                &left,
+                &right,
+                "t",
+                "t",
+                super::AsofDirection::Nearest,
+                opts,
+                Some(super::AsofTolerance::Integer(limit)),
+            )
+            .unwrap();
+            assert_eq!(positions, vec![None, Some(0), Some(0), None]);
+        }
+        let float_limit = (1_i64 << 53) as f64;
+        let left = frame(vec![(1_i64 << 53) + 1]);
+        let (_, positions) = super::merge_asof_on_with_indexer(
+            &left,
+            &right,
+            "t",
+            "t",
+            super::AsofDirection::Backward,
+            super::MergeAsofOptions::new().tolerance(float_limit),
+        )
+        .unwrap();
+        assert_eq!(positions, vec![None]);
     }
 
     #[test]

@@ -108044,7 +108044,7 @@ impl PyFlags {
 fn merge_asof_tolerance(
     key: &DType,
     tolerance: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Option<f64>> {
+) -> PyResult<Option<fp_join::AsofTolerance>> {
     let Some(tolerance) = tolerance.filter(|tolerance| !tolerance.is_none()) else {
         return Ok(None);
     };
@@ -108065,12 +108065,12 @@ fn merge_asof_tolerance(
             } else {
                 "dtype('<M8[ns]')"
             };
-            (dtype, nanos.map(|nanos| nanos as f64))
+            (dtype, nanos.map(fp_join::AsofTolerance::Integer))
         }
         DType::Int64 | DType::Int64Nullable => (
             "dtype('int64')",
             if integer {
-                Some(tolerance.extract::<i64>()? as f64)
+                Some(fp_join::AsofTolerance::Integer(tolerance.extract::<i64>()?))
             } else {
                 None
             },
@@ -108078,7 +108078,7 @@ fn merge_asof_tolerance(
         DType::Float64 | DType::Float64Nullable => (
             "dtype('float64')",
             if integer || tolerance.is_instance_of::<pyo3::types::PyFloat>() {
-                Some(tolerance.extract::<f64>()?)
+                Some(fp_join::AsofTolerance::Float(tolerance.extract::<f64>()?))
             } else {
                 None
             },
@@ -108095,7 +108095,10 @@ fn merge_asof_tolerance(
             tolerance.str()?
         )));
     };
-    if value < 0.0 {
+    if match value {
+        fp_join::AsofTolerance::Integer(limit) => limit < 0,
+        fp_join::AsofTolerance::Float(limit) => limit < 0.0,
+    } {
         return Err(MergeError::new_err("tolerance must be positive"));
     }
     Ok(Some(value))
@@ -108231,7 +108234,7 @@ fn merge_asof(
     let key_column = input_left
         .column(left_key)
         .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyKeyError, _>(left_key.clone()))?;
-    opts.tolerance = merge_asof_tolerance(&key_column.dtype(), tolerance)?;
+    let tolerance = merge_asof_tolerance(&key_column.dtype(), tolerance)?;
     opts.suffixes = suffixes
         .filter(|value| !value.is_none())
         .map(|value| value.extract::<[Option<String>; 2]>())
@@ -108260,13 +108263,14 @@ fn merge_asof(
             )));
         }
     }
-    let (merged, matches) = fp_join::merge_asof_on_with_indexer(
+    let (merged, matches) = fp_join::merge_asof_on_with_tolerance(
         input_left,
         input_right,
         left_key,
         right_key,
         dir,
         opts,
+        tolerance,
     )
     .map_err(asof_merge_error_to_py)?;
     let (mut all_left_keys, mut all_right_keys) = (left_keys.clone(), right_keys.clone());
