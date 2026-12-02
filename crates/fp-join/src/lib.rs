@@ -11562,87 +11562,6 @@ impl MergeAsofOptions {
     }
 }
 
-/// When BOTH `on` keys are Datetime64, extract them as f64 SHIFTED by the global
-/// minimum ns so the values fit f64's 2^53 integer precision exactly. A raw
-/// Datetime64->ns->f64 cast collapses ns (~1.6e18) to garbage (>2^53), so
-/// merge_asof previously REJECTED datetime keys ("must be numeric") — the primary
-/// time-series asof case. Shifting is order- and difference-preserving (both sides
-/// by the same min), so the f64 asof match + tolerance stay exact whenever the ns
-/// RANGE fits 2^53 (~104 days). Returns:
-/// - `None`: not both Datetime64 → caller uses the f64 numeric path unchanged.
-/// - `Some(Err)`: range too wide for exact f64 → clean rejection (better than the
-///   silently-wrong result a lossy cast would give).
-/// - `Some(Ok((left,right)))`: shifted f64 keys, NaT/null → NaN.
-type ShiftedDatetimeAsofKeys = (Vec<f64>, Vec<f64>);
-
-fn try_asof_datetime_shift(
-    left_key: &Column,
-    right_key: &Column,
-    on: &str,
-) -> Option<Result<ShiftedDatetimeAsofKeys, JoinError>> {
-    if !matches!(
-        (left_key.dtype(), right_key.dtype()),
-        (DType::Datetime64 { tz: left_tz }, DType::Datetime64 { tz: right_tz }) if left_tz == right_tz
-    ) {
-        return None;
-    }
-    let ld = left_key.as_datetime64_slice()?;
-    let rd = right_key.as_datetime64_slice()?;
-    let lv = left_key.validity();
-    let rv = right_key.validity();
-    // All-valid fast path: when a side has no null bits, the per-element
-    // ValidityMask::get bit-test is skipped in both the min-scan and the shift
-    // (only the cheap NaT sentinel compare remains, which vectorizes). NaT/null
-    // are rare in an asof `on` key, so this is the hot path.
-    let l_all = lv.all();
-    let r_all = rv.all();
-    let is_valid = |data: &[i64], v: &fp_columnar::ValidityMask, all: bool, i: usize| -> bool {
-        (all || v.get(i)) && data[i] != fp_types::Timestamp::NAT
-    };
-    // Global min/max over the valid (non-NaT) ns of both sides.
-    let mut lo = i64::MAX;
-    let mut hi = i64::MIN;
-    let mut any = false;
-    for i in 0..ld.len() {
-        if is_valid(ld, lv, l_all, i) {
-            lo = lo.min(ld[i]);
-            hi = hi.max(ld[i]);
-            any = true;
-        }
-    }
-    for i in 0..rd.len() {
-        if is_valid(rd, rv, r_all, i) {
-            lo = lo.min(rd[i]);
-            hi = hi.max(rd[i]);
-            any = true;
-        }
-    }
-    if !any {
-        // All-NaT/empty: every shifted value is NaN; produce that directly.
-        return Some(Ok((vec![f64::NAN; ld.len()], vec![f64::NAN; rd.len()])));
-    }
-    if (hi as i128 - lo as i128) >= (1i128 << 53) {
-        return Some(Err(JoinError::Frame(FrameError::CompatibilityRejected(
-            format!(
-                "merge_asof: Datetime64 key '{on}' spans more than ~104 days of nanoseconds, \
-             which exceeds f64 asof precision; not yet supported"
-            ),
-        ))));
-    }
-    let shift = |data: &[i64], v: &fp_columnar::ValidityMask, all: bool| -> Vec<f64> {
-        (0..data.len())
-            .map(|i| {
-                if is_valid(data, v, all, i) {
-                    (data[i] - lo) as f64
-                } else {
-                    f64::NAN
-                }
-            })
-            .collect()
-    };
-    Some(Ok((shift(ld, lv, l_all), shift(rd, rv, r_all))))
-}
-
 #[derive(Clone, Copy)]
 struct Datetime64AsofKey<'a> {
     data: &'a [i64],
@@ -11659,6 +11578,7 @@ impl Datetime64AsofKey<'_> {
     }
 }
 
+#[cfg(test)]
 fn datetime64_key_parts(column: &Column) -> Option<Datetime64AsofKey<'_>> {
     let data = column.as_datetime64_slice()?;
     let validity = column.validity();
@@ -11670,32 +11590,74 @@ fn datetime64_key_parts(column: &Column) -> Option<Datetime64AsofKey<'_>> {
     })
 }
 
-/// The exact integer representation of integer, datetime and timedelta keys.
-/// Numeric i64::MIN is a value; only temporal keys use it as the NaT sentinel.
-/// Keeping these keys out of f64 prevents adjacent IDs/nanoseconds above 2^53
-/// from becoming false exact matches, including within grouped asof joins.
-fn integer_asof_key_parts(column: &Column) -> Option<Datetime64AsofKey<'_>> {
-    if matches!(column.dtype(), DType::Datetime64 { .. }) {
-        return datetime64_key_parts(column);
+/// Keep integer and temporal ordering keys exact for every physical column
+/// representation. Most columns lend their typed buffer. A deferred column
+/// without a typed slice supplies its logical rows in order.
+struct IntegerAsofColumn<'a> {
+    data: std::borrow::Cow<'a, [i64]>,
+    validity: &'a ValidityMask,
+    temporal: bool,
+}
+
+impl<'a> IntegerAsofColumn<'a> {
+    fn read(column: &'a Column, side: &str, on: &str) -> Result<Option<Self>, JoinError> {
+        let (typed, temporal) = match column.dtype() {
+            DType::Int64 => (
+                column
+                    .as_i64_slice_with_validity()
+                    .map(|(data, _)| data)
+                    .or_else(|| column.as_i64_slice()),
+                false,
+            ),
+            DType::Int64Nullable => (column.as_masked_i64_slice().map(|(data, _)| data), false),
+            DType::Datetime64 { .. } => (column.as_datetime64_slice(), true),
+            DType::Timedelta64 => (column.as_timedelta64_slice(), true),
+            _ => return Ok(None),
+        };
+        let data = match typed {
+            Some(slice) => std::borrow::Cow::Borrowed(slice),
+            None => {
+                let mut values = Vec::with_capacity(column.len());
+                for row in 0..column.len() {
+                    let value = match column.scalar_at(row) {
+                        Some(
+                            Scalar::Int64(value)
+                            | Scalar::Datetime64(value)
+                            | Scalar::Timedelta64(value),
+                        ) => value,
+                        Some(Scalar::Null(_)) => {
+                            return Err(JoinError::Frame(FrameError::CompatibilityRejected(
+                                format!("Merge keys contain null values on {side} side"),
+                            )));
+                        }
+                        _ => {
+                            return Err(JoinError::Frame(FrameError::CompatibilityRejected(
+                                format!("merge_asof: invalid integer key in {side} column '{on}'"),
+                            )));
+                        }
+                    };
+                    values.push(value);
+                }
+                std::borrow::Cow::Owned(values)
+            }
+        };
+        let column = Self {
+            data,
+            validity: column.validity(),
+            temporal,
+        };
+        ensure_sorted_non_decreasing_datetime64(column.key(), side, on)?;
+        Ok(Some(column))
     }
-    let (data, validity, nat_is_missing) = match column.dtype() {
-        DType::Int64 => {
-            let (data, validity) = column.as_i64_slice_with_validity()?;
-            (data, validity, false)
+
+    fn key(&self) -> Datetime64AsofKey<'_> {
+        Datetime64AsofKey {
+            data: &self.data,
+            validity: self.validity,
+            all_valid: self.validity.all(),
+            nat_is_missing: self.temporal,
         }
-        DType::Int64Nullable => {
-            let (data, validity) = column.as_masked_i64_slice()?;
-            (data, validity, false)
-        }
-        DType::Timedelta64 => (column.as_timedelta64_slice()?, column.validity(), true),
-        _ => return None,
-    };
-    Some(Datetime64AsofKey {
-        data,
-        validity,
-        all_valid: validity.all(),
-        nat_is_missing,
-    })
+    }
 }
 
 fn ensure_sorted_non_decreasing_datetime64(
@@ -11914,59 +11876,12 @@ fn compute_asof_matches_datetime64_prepared(
     right_matches
 }
 
-fn try_asof_integer_matches(
-    left_key: &Column,
-    right_key: &Column,
-    on: &str,
-    direction: AsofDirection,
-    allow_exact_matches: bool,
-    tolerance: Option<f64>,
-) -> Option<Result<Vec<Option<usize>>, JoinError>> {
-    let left = integer_asof_key_parts(left_key)?;
-    let right = integer_asof_key_parts(right_key)?;
-
-    Some((|| {
-        ensure_sorted_non_decreasing_datetime64(left, "left", on)?;
-        ensure_sorted_non_decreasing_datetime64(right, "right", on)?;
-
-        Ok(compute_asof_matches_datetime64(
-            left,
-            right,
-            direction,
-            allow_exact_matches,
-            tolerance,
-        ))
-    })())
-}
-
 fn asof_numeric_values(column: &Column, side: &str, on: &str) -> Result<Vec<f64>, JoinError> {
-    // Typed fast path: an all-valid Int64/Float64 key column reads the raw slice
-    // directly, skipping the per-cell values() Scalar materialization + to_f64
-    // dispatch (merge_asof key extraction was ~0.83x pandas). Bit-identical:
-    // as_i64_slice/as_f64_slice are all-valid (no missing → no NaN-fill branch),
-    // and Scalar::Int64(v).to_f64() == v as f64, Scalar::Float64(v).to_f64() == v.
-    // Nullable / Timedelta64 / Datetime64 keys fall through to the Scalar loop.
-    if let Some(data) = column.as_i64_slice() {
-        return Ok(data.iter().map(|&v| v as f64).collect());
-    }
     if let Some(data) = column.as_f64_slice() {
         return Ok(data.to_vec());
     }
     let mut out = Vec::with_capacity(column.len());
     for value in column.values() {
-        // pandas merge_asof accepts Timedelta64 (and datetime) `on` columns
-        // and orders them by ns count. Scalar::Timedelta64.to_f64() returns
-        // NonNumericValue, so the default branch would reject the join.
-        // Extract ns directly for non-NaT Timedelta values; treat NaT as NaN
-        // (matches the ValueIsMissing arm below).
-        if let Scalar::Timedelta64(ns) = value {
-            if *ns == fp_types::Timedelta::NAT {
-                out.push(f64::NAN);
-            } else {
-                out.push(*ns as f64);
-            }
-            continue;
-        }
         match value.to_f64() {
             Ok(v) => out.push(v),
             Err(TypeError::ValueIsMissing { .. }) => out.push(f64::NAN),
@@ -12149,26 +12064,19 @@ fn asof_simple_matches(
 
     ensure_matching_asof_key_dtypes(left_key, right_key, on)?;
 
-    if let Some(integer_matches) = try_asof_integer_matches(
-        left_key,
-        right_key,
-        on,
-        direction,
-        options.allow_exact_matches,
-        options.tolerance,
-    ) {
-        return integer_matches;
+    let left_integer = IntegerAsofColumn::read(left_key, "left", on)?;
+    let right_integer = IntegerAsofColumn::read(right_key, "right", right_on)?;
+    if let (Some(left), Some(right)) = (left_integer, right_integer) {
+        return Ok(compute_asof_matches_datetime64(
+            left.key(),
+            right.key(),
+            direction,
+            options.allow_exact_matches,
+            options.tolerance,
+        ));
     }
-
-    // Float keys retain their native f64 ordering. The datetime shift is a
-    // fallback only for a temporal column without an accessible typed backing.
-    let (left_vals, right_vals) = match try_asof_datetime_shift(left_key, right_key, on) {
-        Some(shifted) => shifted?,
-        None => (
-            asof_numeric_values(left_key, "left", on)?,
-            asof_numeric_values(right_key, "right", right_on)?,
-        ),
-    };
+    let left_vals = asof_numeric_values(left_key, "left", on)?;
+    let right_vals = asof_numeric_values(right_key, "right", right_on)?;
 
     // Matching dtypes are necessary but not sufficient: pandas rejects
     // missing ordering keys on either side, including NaT. Validation runs
@@ -12227,19 +12135,17 @@ fn asof_grouped_matches(
 
     ensure_matching_asof_key_dtypes(left_key, right_key, on)?;
 
-    let integer_keys = integer_asof_key_parts(left_key).zip(integer_asof_key_parts(right_key));
-    let (left_vals, right_vals) = if let Some((left_key, right_key)) = integer_keys {
-        ensure_sorted_non_decreasing_datetime64(left_key, "left", on)?;
-        ensure_sorted_non_decreasing_datetime64(right_key, "right", right_on)?;
+    let left_integer = IntegerAsofColumn::read(left_key, "left", on)?;
+    let right_integer = IntegerAsofColumn::read(right_key, "right", right_on)?;
+    let integer_keys = left_integer
+        .as_ref()
+        .zip(right_integer.as_ref())
+        .map(|(left, right)| (left.key(), right.key()));
+    let (left_vals, right_vals) = if integer_keys.is_some() {
         (Vec::new(), Vec::new())
     } else {
-        let (left_vals, right_vals) = match try_asof_datetime_shift(left_key, right_key, on) {
-            Some(shifted) => shifted?,
-            None => (
-                asof_numeric_values(left_key, "left", on)?,
-                asof_numeric_values(right_key, "right", right_on)?,
-            ),
-        };
+        let left_vals = asof_numeric_values(left_key, "left", on)?;
+        let right_vals = asof_numeric_values(right_key, "right", right_on)?;
         ensure_sorted_non_decreasing(&left_vals, "left", on)?;
         ensure_sorted_non_decreasing(&right_vals, "right", right_on)?;
         (left_vals, right_vals)
@@ -21891,6 +21797,71 @@ mod tests {
                 .unwrap();
                 assert!(result.columns["v"].values()[0].is_missing());
                 assert_eq!(result.columns["v"].values()[1], Scalar::Float64(10.0));
+            }
+        }
+    }
+
+    #[test]
+    fn merge_asof_strided_large_ids_match_dense_keys() {
+        // Neighbouring IDs collapse to one float at this magnitude. The
+        // right view deliberately places every key one unit after the left.
+        let frame = |offset: i64, masked: bool| {
+            let input: Vec<i64> = (0..2048).map(|i| (1_i64 << 60) + i * 4 + offset).collect();
+            let column = Column::from_i64_values(input)
+                .take_affine_positions_without_materialized_positions(0, 2, 1024)
+                .unwrap();
+            let key = if masked {
+                column.with_dtype(DType::Int64Nullable)
+            } else {
+                column
+            };
+            let mut cols = ColumnStore::new();
+            cols.insert("t".into(), key);
+            cols.insert(
+                "g".into(),
+                Column::from_i64_values((0..1024).map(|i| i % 2).collect()),
+            );
+            fp_frame::DataFrame::new_with_column_order(
+                Index::default_range(1024),
+                cols,
+                vec!["t".into(), "g".into()],
+            )
+            .unwrap()
+        };
+        for masked in [false, true] {
+            let left = frame(0, masked);
+            let right = frame(1, masked);
+            for grouped in [false, true] {
+                let mut opts = super::MergeAsofOptions::new();
+                if grouped {
+                    opts = opts.by(vec!["g".into()]);
+                }
+                for (direction, look_back) in [
+                    (super::AsofDirection::Backward, true),
+                    (super::AsofDirection::Forward, false),
+                    (super::AsofDirection::Nearest, false),
+                ] {
+                    let (_, positions) = super::merge_asof_on_with_indexer(
+                        &left,
+                        &right,
+                        "t",
+                        "t",
+                        direction,
+                        opts.clone(),
+                    )
+                    .unwrap();
+                    let step = if grouped { 2 } else { 1 };
+                    let expected: Vec<_> = (0usize..1024)
+                        .map(|i| {
+                            if look_back {
+                                i.checked_sub(step)
+                            } else {
+                                Some(i)
+                            }
+                        })
+                        .collect();
+                    assert_eq!(positions, expected);
+                }
             }
         }
     }
