@@ -543,3 +543,52 @@ def test_cartesian_overflow_is_lazy_and_reports_memory_error():
     assert grouped.ngroup().tolist() == [0]
     with pytest.raises(MemoryError, match="categorical groupby result is too large"):
         grouped.size()
+
+
+@pytest.mark.parametrize("sort", [True, False])
+@pytest.mark.parametrize("observed", [True, False])
+@pytest.mark.parametrize("keys", ["a", ["a", "b"]])
+@pytest.mark.parametrize("dtype", ["int32", "Int64", "float32", "bool", "boolean"])
+def test_selected_ohlc_keeps_empty_bins_and_price_dtypes(sort, observed, keys, dtype):
+    def run(module):
+        frame = _frame(module)
+        values = {
+            "bool": [False, True, True, True, False, False],
+            "boolean": [False, None, True, True, None, None],
+            "float32": [2.5, None, 3.5, 4.5, None, None],
+            "Int64": [2**60 + 3, None, 2**60 + 7, 0, 2**60 + 5, None],
+            "int32": [5, 7, 10, 0, 3, 1],
+        }
+        frame["price"] = module.Series(values[dtype], dtype=dtype)
+        return frame.groupby(keys, sort=sort, observed=observed)["price"].ohlc()
+
+    _result(run(fpd), run(pd))
+
+
+@pytest.mark.parametrize("keys", [["a", "b"], ["open", "b"], ["high", "low"]])
+def test_selected_ohlc_product_with_keys_as_columns(keys):
+    def run(module):
+        frame = _frame(module).rename(columns={"a": keys[0], "b": keys[1]})
+        return frame.groupby(keys, observed=False, as_index=False)["v"].ohlc()
+
+    if keys == ["high", "low"]:
+        _result(run(fpd), run(pd))
+    else:
+        with pytest.raises(KeyError) as expected:
+            run(pd)
+        with pytest.raises(KeyError) as actual:
+            run(fpd)
+        assert str(actual.value) == str(expected.value)
+
+
+def test_selected_ohlc_rejects_text_prices():
+    def run(module):
+        frame = _frame(module)
+        frame["v"] = ["x"] * len(frame)
+        return frame.groupby("a", observed=False)["v"].ohlc()
+
+    with pytest.raises(pd.errors.DataError) as expected:
+        run(pd)
+    with pytest.raises(fpd.errors.DataError) as actual:
+        run(fpd)
+    assert str(actual.value) == str(expected.value)

@@ -87025,15 +87025,99 @@ impl PySeriesGroupBy {
         })
     }
 
-    fn ohlc(&self) -> PyResult<PyDataFrame> {
-        self.observed_only("ohlc")?;
-        let res = self.grouped()?.ohlc().map_err(frame_error_to_py)?;
-        // Over several keys the rows are group codes, relabelled (it was
-        // refused; br-frankenpandas-86mgd).
-        let res = self.ordered_group_frame(res)?;
-        Ok(PyDataFrame {
-            inner: self.label_group_frame(res)?,
-        })
+    fn ohlc(&self, py: Python<'_>) -> PyResult<PyDataFrame> {
+        let dtype = self.series.column().dtype();
+        if !(dtype.is_numeric() || dtype.is_bool()) {
+            return Err(PyErr::new::<DataError, _>("No numeric types to aggregate"));
+        }
+        let prices = self.grouped()?.ohlc().map_err(frame_error_to_py)?;
+        let prices = self.label_group_frame(self.ordered_group_frame(prices)?)?;
+
+        if let Some(product) = &self.category_product {
+            // A product expands the observed prices by reindexing. With
+            // as_index=False pandas first drops the in-axis keys from the
+            // four price columns (usually a KeyError), then reinserts them.
+            let mut in_axis = Vec::new();
+            if !self.as_index {
+                let mut missing = Vec::new();
+                for (level, (key, name)) in product.keys.iter().zip(&product.names).enumerate() {
+                    if let Some(name) = name
+                        && name.as_str() == key
+                    {
+                        if prices.column(key).is_none() {
+                            missing.push(name.label());
+                        }
+                        in_axis.push((level, key));
+                    }
+                }
+                if !missing.is_empty() {
+                    return Err(not_found_in_axis(py, &missing)?);
+                }
+            }
+            let expanded = product.frame("ohlc", prices.clone(), &prices, true)?;
+            if self.as_index {
+                return Ok(PyDataFrame { inner: expanded });
+            }
+            let index = frame_row_index(&expanded)?;
+            let mut columns = Vec::new();
+            for &(level, name) in &in_axis {
+                columns.push((name.clone(), product.key_column(level, &index)?));
+            }
+            for name in expanded.column_names() {
+                if !in_axis.iter().any(|(_, key)| *key == name) {
+                    columns.push((name.clone(), expanded.columns()[name.as_str()].clone()));
+                }
+            }
+            let names: Vec<_> = columns.iter().map(|(key, _)| key.clone()).collect();
+            let inner = DataFrame::new_with_column_order(
+                Index::default_range(index.len()),
+                fp_frame::ColumnStore::from_pairs(columns),
+                names,
+            )
+            .map_err(frame_error_to_py)?;
+            return Ok(PyDataFrame { inner });
+        }
+
+        let key = self.by.column();
+        let prices = if self.unused.is_empty() {
+            prices
+        } else {
+            let mut labels = prices.index().labels().to_vec();
+            labels.extend(self.unused.iter().map(scalar_to_index_label_converter));
+            let mut index = Index::new(labels).set_names(prices.index().name());
+            if self.sort
+                && let Some(meta) = key.categorical()
+            {
+                index = index.take(&category_order(meta, &index));
+            }
+            let positions = prices.index().get_indexer(&index);
+            let names: Vec<_> = prices.column_names().into_iter().cloned().collect();
+            let mut columns = Vec::with_capacity(names.len());
+            for name in &names {
+                let column = &prices.columns()[name.as_str()];
+                // A single categorical grouper emits numeric bool prices
+                // when an empty bin needs NaN. Nullable boolean keeps NA.
+                let expanded = if column.dtype() == DType::Bool {
+                    let numeric = column.astype(DType::Float64).map_err(column_error_to_py)?;
+                    fp_frame::reindex_column_with_invented_gaps(&numeric, &positions)
+                } else {
+                    fp_frame::reindex_column_with_invented_gaps(column, &positions)
+                }
+                .map_err(frame_error_to_py)?;
+                columns.push((name.clone(), expanded));
+            }
+            DataFrame::new_with_column_order(
+                index,
+                fp_frame::ColumnStore::from_pairs(columns),
+                names,
+            )
+            .map_err(frame_error_to_py)?
+        };
+        let inner = match group_categorized_index(prices.index(), key) {
+            Some(index) => prices.with_index(index).map_err(frame_error_to_py)?,
+            None => prices,
+        };
+        Ok(PyDataFrame { inner })
     }
 
     /// pandas' `pct_change(periods=1, fill_method=<no_default>,
