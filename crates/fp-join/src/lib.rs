@@ -2853,6 +2853,37 @@ fn strictly_increasing_i64_slice(column: &Column) -> Option<&[i64]> {
     Some(data)
 }
 
+/// Find the single matching window of two strictly increasing key slices.
+/// A different key anywhere inside the candidate window requires the general
+/// merge walk. Disjoint slices have a zero-length window at their boundary.
+fn aligned_key_window(left: &[i64], right: &[i64]) -> Option<(usize, usize, usize)> {
+    let (left_start, right_start) = match (left.first(), right.first()) {
+        (Some(l), Some(r)) if l < r => (left.partition_point(|key| key < r), 0),
+        (Some(l), Some(r)) if l > r => (0, right.partition_point(|key| key < l)),
+        _ => (0, 0),
+    };
+    let len = (left.len() - left_start).min(right.len() - right_start);
+    (left[left_start..left_start + len] == right[right_start..right_start + len]).then_some((
+        left_start,
+        right_start,
+        len,
+    ))
+}
+
+/// A contiguous run of source positions with missing rows on either side.
+fn padded_position_run(
+    output_len: usize,
+    leading_gaps: usize,
+    source_start: usize,
+    len: usize,
+) -> Vec<Option<usize>> {
+    let mut positions = Vec::with_capacity(output_len);
+    positions.resize(leading_gaps, None);
+    positions.extend((source_start..source_start + len).map(Some));
+    positions.resize(output_len, None);
+    positions
+}
+
 fn ordered_unique_int64_left_match_positions(
     left_key: &Column,
     right_key: &Column,
@@ -2867,6 +2898,15 @@ fn ordered_unique_int64_left_match_positions(
         strictly_increasing_i64_slice(left_key),
         strictly_increasing_i64_slice(right_key),
     ) {
+        if let Some((left_start, right_start, len)) = aligned_key_window(left_values, right_values)
+        {
+            return Some(padded_position_run(
+                left_values.len(),
+                left_start,
+                right_start,
+                len,
+            ));
+        }
         let mut right_positions = Vec::<Option<usize>>::with_capacity(left_values.len());
         let mut right_idx = 0usize;
         for &left_value in left_values {
@@ -2922,6 +2962,15 @@ fn ordered_unique_int64_right_match_positions(
         strictly_increasing_i64_slice(left_key),
         strictly_increasing_i64_slice(right_key),
     ) {
+        if let Some((left_start, right_start, len)) = aligned_key_window(left_values, right_values)
+        {
+            return Some(padded_position_run(
+                right_values.len(),
+                right_start,
+                left_start,
+                len,
+            ));
+        }
         let mut left_positions = Vec::<Option<usize>>::with_capacity(right_values.len());
         let mut left_idx = 0usize;
         for &right_value in right_values {
@@ -3533,6 +3582,15 @@ fn ordered_unique_int64_outer_positions(
         strictly_increasing_i64_slice(left_key),
         strictly_increasing_i64_slice(right_key),
     ) {
+        if let Some((left_start, right_start, matched)) =
+            aligned_key_window(left_values, right_values)
+        {
+            let output_len = (left_values.len() - matched) + right_values.len();
+            return Some((
+                padded_position_run(output_len, right_start, 0, left_values.len()),
+                padded_position_run(output_len, left_start, 0, right_values.len()),
+            ));
+        }
         let cap = left_values.len().saturating_add(right_values.len());
         // Branch-free steps: each side taken where its key is the smaller
         // (both when equal) and advanced by that flag - the three-way match
@@ -23951,6 +24009,46 @@ mod tests {
             ordered_unique_int64_outer_positions(&repeated, &Column::from_i64_values(vec![1]))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn ordered_join_positions_match_set_union_and_lookup_for_every_subset() {
+        let keys = [i64::MIN, -17, 0, 2, 51, i64::MAX];
+        let subsets: Vec<Vec<i64>> = (0..1 << keys.len())
+            .map(|mask| {
+                keys.iter()
+                    .enumerate()
+                    .filter_map(|(i, &key)| (mask & (1 << i) != 0).then_some(key))
+                    .collect()
+            })
+            .collect();
+        for left in &subsets {
+            for right in &subsets {
+                let l = Column::from_i64_values(left.clone());
+                let r = Column::from_i64_values(right.clone());
+                let lookup = |keys: &[i64], side: &[i64]| -> Vec<Option<usize>> {
+                    keys.iter()
+                        .map(|key| side.binary_search(key).ok())
+                        .collect()
+                };
+                let union: Vec<_> = keys
+                    .into_iter()
+                    .filter(|key| left.contains(key) || right.contains(key))
+                    .collect();
+                assert_eq!(
+                    super::ordered_unique_int64_left_match_positions(&l, &r),
+                    Some(lookup(left, right))
+                );
+                assert_eq!(
+                    super::ordered_unique_int64_right_match_positions(&l, &r),
+                    Some(lookup(right, left))
+                );
+                assert_eq!(
+                    ordered_unique_int64_outer_positions(&l, &r),
+                    Some((lookup(&union, left), lookup(&union, right)))
+                );
+            }
+        }
     }
 }
 
