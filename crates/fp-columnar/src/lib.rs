@@ -27096,34 +27096,24 @@ impl Column {
     ///
     /// Matches np.delete(). Returns new column with values removed.
     pub fn delete(&self, indices: &[usize]) -> Result<Self, ColumnError> {
-        let mut to_delete: FxHashSet<usize> = FxHashSet::default();
-        for &i in indices {
-            to_delete.insert(i);
-        }
-        let out: Vec<Scalar> = self
-            .values
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !to_delete.contains(i))
-            .map(|(_, v)| v.clone())
+        let to_delete: FxHashSet<usize> = indices.iter().copied().collect();
+        let positions: Vec<usize> = (0..self.len())
+            .filter(|position| !to_delete.contains(position))
             .collect();
-        Self::new(self.dtype.clone(), out)
+        // Rearrangement must keep the source mask and dtype metadata.
+        // Reconstructing from Scalars would turn a valid nullable NaN into NA.
+        Ok(self.take_positions(&positions))
     }
 
     /// Resize column to new size, padding or truncating as needed.
     ///
     /// Matches np.resize(). If new size is larger, values cycle from beginning.
     pub fn resize(&self, new_size: usize) -> Result<Self, ColumnError> {
-        if new_size == 0 || self.values.is_empty() {
-            return Self::new(self.dtype.clone(), Vec::new());
+        if new_size == 0 || self.is_empty() {
+            return Ok(self.take_positions(&[]));
         }
-        let mut out = Vec::with_capacity(new_size);
-        let mut i = 0;
-        while out.len() < new_size {
-            out.push(self.values[i % self.values.len()].clone());
-            i += 1;
-        }
-        Self::new(self.dtype.clone(), out)
+        let positions: Vec<usize> = (0..new_size).map(|row| row % self.len()).collect();
+        Ok(self.take_positions(&positions))
     }
 
     /// Repeat each value `repeats` times contiguously.
@@ -27132,18 +27122,16 @@ impl Column {
     /// column; `repeats=1` is a clone.
     pub fn repeat(&self, repeats: usize) -> Result<Self, ColumnError> {
         if repeats == 0 {
-            return Self::new(self.dtype.clone(), Vec::new());
+            return Ok(self.take_positions(&[]));
         }
         if repeats == 1 {
             return Ok(self.clone());
         }
-        let mut out = Vec::with_capacity(self.values.len() * repeats);
-        for v in &self.values {
-            for _ in 0..repeats {
-                out.push(v.clone());
-            }
+        let mut positions = Vec::with_capacity(self.len() * repeats);
+        for position in 0..self.len() {
+            positions.extend(std::iter::repeat_n(position, repeats));
         }
-        Self::new(self.dtype.clone(), out)
+        Ok(self.take_positions(&positions))
     }
 
     /// Tile (repeat) the entire column n times.
@@ -27152,25 +27140,24 @@ impl Column {
     /// tile duplicates the entire array.
     pub fn tile(&self, reps: usize) -> Result<Self, ColumnError> {
         if reps == 0 {
-            return Self::new(self.dtype.clone(), Vec::new());
+            return Ok(self.take_positions(&[]));
         }
         if reps == 1 {
             return Ok(self.clone());
         }
-        let mut out = Vec::with_capacity(self.values.len() * reps);
+        let mut positions = Vec::with_capacity(self.len() * reps);
         for _ in 0..reps {
-            out.extend_from_slice(&self.values);
+            positions.extend(0..self.len());
         }
-        Self::new(self.dtype.clone(), out)
+        Ok(self.take_positions(&positions))
     }
 
     /// Reverse the row order of the column.
     ///
     /// Matches `pd.Series[::-1]` / `iloc[::-1]`. Dtype is preserved.
     pub fn reverse(&self) -> Result<Self, ColumnError> {
-        let mut values = self.values.to_vec();
-        values.reverse();
-        Self::new(self.dtype.clone(), values)
+        let positions: Vec<usize> = (0..self.len()).rev().collect();
+        Ok(self.take_positions(&positions))
     }
 
     /// Alias for reverse, matching np.flip.
@@ -27188,15 +27175,13 @@ impl Column {
         if len == 0 {
             return Ok(self.clone());
         }
-        let shift = ((shift % len as i64) + len as i64) as usize % len;
+        let shift = shift.rem_euclid(len as i64) as usize;
         if shift == 0 {
             return Ok(self.clone());
         }
-        let mut out = Vec::with_capacity(len);
         let split = len - shift;
-        out.extend_from_slice(&self.values[split..]);
-        out.extend_from_slice(&self.values[..split]);
-        Self::new(self.dtype.clone(), out)
+        let positions: Vec<usize> = (split..len).chain(0..split).collect();
+        Ok(self.take_positions(&positions))
     }
 
     /// Filter values based on a boolean condition column.
@@ -27209,10 +27194,10 @@ impl Column {
                 right: condition.len(),
             });
         }
-        let mut out = Vec::new();
-        for (v, c) in self.values.iter().zip(&condition.values) {
+        let mut positions = Vec::new();
+        for (position, c) in condition.values.iter().enumerate() {
             match c {
-                Scalar::Bool(true) => out.push(v.clone()),
+                Scalar::Bool(true) => positions.push(position),
                 Scalar::Bool(false) => {}
                 _ => {
                     return Err(ColumnError::Type(TypeError::NonNumericValue {
@@ -27222,7 +27207,7 @@ impl Column {
                 }
             }
         }
-        Self::new(self.dtype.clone(), out)
+        Ok(self.take_positions(&positions))
     }
 
     /// Cumulative sum, null-propagating per fp-types::nancumsum.

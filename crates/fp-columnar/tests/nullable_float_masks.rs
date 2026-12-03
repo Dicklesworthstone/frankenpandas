@@ -195,3 +195,161 @@ fn conditional_selection_carries_the_selected_payload_and_mask() {
             .is_err()
     );
 }
+
+
+fn rearranged_columns(source: &Column) -> Vec<(Column, Vec<usize>)> {
+    let selected = Column::from_bool_values(vec![true, false, true, true]);
+    vec![
+        (source.repeat(2).unwrap(), vec![0, 0, 1, 1, 2, 2, 3, 3]),
+        (source.tile(2).unwrap(), vec![0, 1, 2, 3, 0, 1, 2, 3]),
+        (source.resize(6).unwrap(), vec![0, 1, 2, 3, 0, 1]),
+        (source.resize(2).unwrap(), vec![0, 1]),
+        (source.reverse().unwrap(), vec![3, 2, 1, 0]),
+        (source.flip().unwrap(), vec![3, 2, 1, 0]),
+        (source.roll(1).unwrap(), vec![3, 0, 1, 2]),
+        (source.roll(-1).unwrap(), vec![1, 2, 3, 0]),
+        (source.roll(9).unwrap(), vec![3, 0, 1, 2]),
+        (source.delete(&[1, 1, 99]).unwrap(), vec![0, 2, 3]),
+        (source.compress(&selected).unwrap(), vec![0, 2, 3]),
+        (source.repeat(0).unwrap(), vec![]),
+        (source.tile(0).unwrap(), vec![]),
+        (source.resize(0).unwrap(), vec![]),
+        (source.delete(&[0, 1, 2, 3]).unwrap(), vec![]),
+        (
+            source
+                .compress(&Column::from_bool_values(vec![false; 4]))
+                .unwrap(),
+            vec![],
+        ),
+    ]
+}
+
+fn assert_selected_rows(result: &Column, source: &Column, positions: &[usize]) {
+    assert_eq!(result.len(), positions.len());
+    assert_eq!(result.dtype(), source.dtype());
+    assert_eq!(result.width(), source.width());
+    assert_eq!(result.categorical(), source.categorical());
+    assert_eq!(result.is_pandas_string(), source.is_pandas_string());
+    for (row, &position) in positions.iter().enumerate() {
+        assert_eq!(
+            result.validity().get(row),
+            source.validity().get(position),
+            "validity at output row {row}"
+        );
+        match (&result.values()[row], &source.values()[position]) {
+            (Scalar::Float64(actual), Scalar::Float64(expected)) => {
+                assert_eq!(actual.to_bits(), expected.to_bits(), "payload at row {row}");
+            }
+            (actual, expected) => assert_eq!(actual, expected, "scalar at row {row}"),
+        }
+    }
+}
+
+#[test]
+fn row_rearrangements_preserve_present_nan_and_float_width() {
+    let source = input().sqrt().unwrap();
+    for source in [
+        source.clone(),
+        source.cast_to_width(NumericWidth::Float32, true).unwrap(),
+    ] {
+        assert_nan(&source.values()[2]);
+        assert!(source.validity().get(2));
+        for (result, positions) in rearranged_columns(&source) {
+            assert_selected_rows(&result, &source, &positions);
+        }
+    }
+
+    // All-valid data must also retain valid NaNs and signed zero, without
+    // constructor inference turning the NaN into an additional missing row.
+    let source = Column::from_nullable_f64_values_with_validity(
+        vec![f64::NAN, -0.0, f64::INFINITY, f64::NEG_INFINITY],
+        ValidityMask::all_valid(4),
+    );
+    for (result, positions) in rearranged_columns(&source) {
+        assert_selected_rows(&result, &source, &positions);
+        assert!(result.validity().all());
+    }
+}
+
+#[test]
+fn row_rearrangements_preserve_category_catalog_and_string_dtype() {
+    let category = Column::from_categorical_codes(
+        vec![1, -1, 0, 1],
+        fp_types::CategoricalMetadata::new(
+            vec![
+                Scalar::Utf8("first".to_owned()),
+                Scalar::Utf8("second".to_owned()),
+                Scalar::Utf8("unused".to_owned()),
+            ],
+            true,
+        ),
+    );
+    let string = Column::new(
+        DType::Utf8,
+        vec![
+            Scalar::Utf8("a".to_owned()),
+            Scalar::Null(NullKind::Null),
+            Scalar::Utf8("b".to_owned()),
+            Scalar::Utf8("c".to_owned()),
+        ],
+    )
+    .unwrap()
+    .as_pandas_string();
+    let narrow = Column::from_i64_values(vec![1, -2, 3, 4])
+        .cast_to_width(NumericWidth::Int8, true)
+        .unwrap();
+    let ordinary_float = Column::from_f64_values(vec![1.0, f64::NAN, -0.0, 2.0]);
+    for source in [category, string, narrow, ordinary_float] {
+        for (result, positions) in rearranged_columns(&source) {
+            assert_selected_rows(&result, &source, &positions);
+        }
+    }
+}
+
+#[test]
+fn empty_rearrangements_and_compress_errors_keep_their_contract() {
+    let empty = Column::new(DType::Float64Nullable, Vec::new())
+        .unwrap()
+        .cast_to_width(NumericWidth::Float32, true)
+        .unwrap();
+    for result in [
+        empty.repeat(2).unwrap(),
+        empty.tile(2).unwrap(),
+        empty.resize(7).unwrap(),
+        empty.reverse().unwrap(),
+        empty.roll(i64::MIN).unwrap(),
+        empty.delete(&[0]).unwrap(),
+        empty.compress(&Column::from_bool_values(vec![])).unwrap(),
+    ] {
+        assert_selected_rows(&result, &empty, &[]);
+    }
+
+    let source = input().sqrt().unwrap();
+    assert!(
+        source
+            .compress(&Column::from_bool_values(vec![true; 3]))
+            .is_err()
+    );
+    assert!(
+        source
+            .compress(&Column::from_i64_values(vec![1, 0, 1, 1]))
+            .is_err()
+    );
+    let missing_condition = Column::new(
+        DType::BoolNullable,
+        vec![
+            Scalar::Bool(true),
+            Scalar::Null(NullKind::Null),
+            Scalar::Bool(false),
+            Scalar::Bool(true),
+        ],
+    )
+    .unwrap();
+    assert!(source.compress(&missing_condition).is_err());
+
+    let three = Column::from_i64_values(vec![10, 20, 30]);
+    assert_eq!(
+        three.roll(i64::MIN).unwrap().values(),
+        &[Scalar::Int64(30), Scalar::Int64(10), Scalar::Int64(20)]
+    );
+}
