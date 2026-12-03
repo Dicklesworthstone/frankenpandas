@@ -32530,6 +32530,11 @@ impl Series {
         if !self.column.validity().all() {
             return true;
         }
+        // Nullable floating arrays use only the mask for missingness.
+        // Arithmetic can produce a valid NaN, which must not make hasnans true.
+        if self.column.dtype() == DType::Float64Nullable {
+            return false;
+        }
         // A float's NaN, a datetime's or timedelta's NaT, read off the buffer
         // as is_missing reads the cell (the Scalar view cost 1.3 ms a million
         // rows; br-frankenpandas-4jsxs).

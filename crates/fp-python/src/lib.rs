@@ -37490,6 +37490,7 @@ impl PySeries {
             slf.getattr("index")?,
             pickled_dtype(py, this.inner.column())?,
             this.name(py)?,
+            pickled_float_validity(column),
         )
             .into_bound_py_any(py)?;
         restore_call(py, "Series", payload)
@@ -53618,8 +53619,10 @@ impl PyDataFrame {
         let dict = PyDict::new(py);
         let dtypes = PyDict::new(py);
         let col_names = this.column_labels();
+        let mut validity = Vec::with_capacity(col_names.len());
         for col_name in &col_names {
             if let Some(col) = this.inner.column(col_name) {
+                validity.push(pickled_float_validity(col));
                 // Each value as the column holds it (a zoned instant keeps
                 // its zone; it came back naive).
                 let vals: Vec<Py<PyAny>> = col
@@ -53639,6 +53642,7 @@ impl PyDataFrame {
             slf.getattr("index")?,
             PyList::new(py, &col_names)?,
             dtypes,
+            validity,
         )
             .into_bound_py_any(py)?;
         restore_call(py, "DataFrame", payload)
@@ -113607,6 +113611,53 @@ fn pickled_dtype<'py>(py: Python<'py>, column: &Column) -> PyResult<Bound<'py, P
     Ok(py.None().into_bound(py))
 }
 
+/// Nullable floats can contain a present NaN as well as an absent NA.
+/// Their constructor deliberately masks input NaNs, so values and dtype
+/// alone cannot restore an operation's result (br-frankenpandas-6f379).
+fn pickled_float_validity(column: &Column) -> Option<Vec<bool>> {
+    (column.dtype() == DType::Float64Nullable).then(|| {
+        (0..column.len())
+            .map(|row| column.validity().get(row))
+            .collect()
+    })
+}
+
+/// Restore a nullable float's authoritative mask after reconstructing its
+/// dtype. Read present values from the original pickle payload, including
+/// NaNs, instead of the constructor's normalized missing-value buffer.
+fn restored_masked_float_column(
+    column: &Column,
+    values: &Bound<'_, PyAny>,
+    validity: Option<Vec<bool>>,
+) -> PyResult<Column> {
+    let Some(validity) = validity else {
+        return Ok(column.clone());
+    };
+    let invalid = || {
+        PyErr::new::<pyo3::exceptions::PyValueError, _>(
+            "invalid nullable float validity in pickle",
+        )
+    };
+    if column.dtype() != DType::Float64Nullable || validity.len() != column.len() {
+        return Err(invalid());
+    }
+    let values = values.extract::<Vec<Bound<'_, PyAny>>>()?;
+    if values.len() != validity.len() {
+        return Err(invalid());
+    }
+    let mut mask = fp_columnar::ValidityMask::all_valid(validity.len());
+    let mut data = Vec::with_capacity(validity.len());
+    for (row, (value, present)) in values.iter().zip(validity).enumerate() {
+        mask.set(row, present);
+        data.push(if present {
+            value.extract::<f64>()?
+        } else {
+            f64::NAN
+        });
+    }
+    Ok(Column::from_nullable_f64_values_with_validity(data, mask).keeping_dtype_of(column))
+}
+
 /// The dtype object a [`pickled_dtype`] spec names.
 fn restored_dtype<'py>(py: Python<'py>, spec: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let Ok((_, categories, ordered)) = spec.extract::<(String, Bound<'py, PyAny>, bool)>() else {
@@ -113625,8 +113676,9 @@ fn restored_dtype<'py>(py: Python<'py>, spec: &Bound<'py, PyAny>) -> PyResult<Bo
 /// masked Series float64 (br-frankenpandas-uch5o). `payload` by `kind`:
 /// Timestamp (nanos, zone, unit); Timedelta nanos; NaT / NA none;
 /// DateOffset its fields; DatetimeIndex (nanos, zone, freq, name);
-/// TimedeltaIndex (nanos, freq, name); Series (values, index, dtype, name);
-/// DataFrame (columns' values, index, column labels, dtypes); MultiIndex
+/// TimedeltaIndex (nanos, freq, name); Series (values, index, dtype, name,
+/// optional float validity); DataFrame (columns' values, index, column
+/// labels, dtypes, optional positional float validities); MultiIndex
 /// (level values, names); any other class the (args, kwargs) of its
 /// constructor.
 #[pyfunction(name = "_restore")]
@@ -113692,40 +113744,92 @@ fn restore(py: Python<'_>, kind: &str, payload: &Bound<'_, PyAny>) -> PyResult<P
             PyTimedeltaIndex { inner: index }.into_py_any(py)
         }
         "Series" => {
-            let (values, index, dtype, name): (
-                Bound<'_, PyAny>,
-                Bound<'_, PyAny>,
-                Bound<'_, PyAny>,
-                Bound<'_, PyAny>,
-            ) = payload.extract()?;
+            let payload = payload.cast::<PyTuple>()?;
+            if !matches!(payload.len(), 4 | 5) {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                    "invalid Series pickle payload",
+                ));
+            }
+            let values = payload.get_item(0)?;
+            let index = payload.get_item(1)?;
+            let dtype = payload.get_item(2)?;
+            let name = payload.get_item(3)?;
+            let validity = if payload.len() == 5 {
+                payload.get_item(4)?.extract::<Option<Vec<bool>>>()?
+            } else {
+                None
+            };
             let keywords = PyDict::new(py);
             keywords.set_item("index", index)?;
             keywords.set_item("dtype", restored_dtype(py, &dtype)?)?;
             keywords.set_item("name", name)?;
-            Ok(module
+            let restored = module
                 .getattr("Series")?
-                .call((values,), Some(&keywords))?
-                .unbind())
+                .call((values.clone(),), Some(&keywords))?;
+            if validity.is_some() {
+                let mut series = restored.extract::<PyRefMut<'_, PySeries>>()?;
+                let column =
+                    restored_masked_float_column(series.inner.column(), &values, validity)?;
+                let name = series.inner.name().to_owned();
+                let index = series.inner.index().clone();
+                series.inner = Series::new(name, index, column).map_err(frame_error_to_py)?;
+            }
+            Ok(restored.unbind())
         }
         "DataFrame" => {
-            let (data, index, columns, dtypes): (
-                Bound<'_, PyAny>,
-                Bound<'_, PyAny>,
-                Bound<'_, PyAny>,
-                Bound<'_, PyDict>,
-            ) = payload.extract()?;
+            let payload = payload.cast::<PyTuple>()?;
+            if !matches!(payload.len(), 4 | 5) {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                    "invalid DataFrame pickle payload",
+                ));
+            }
+            let data = payload.get_item(0)?;
+            let index = payload.get_item(1)?;
+            let columns = payload.get_item(2)?;
+            let dtype_specs = payload.get_item(3)?;
+            let dtypes = dtype_specs.cast::<PyDict>()?;
+            let validity = if payload.len() == 5 {
+                Some(payload.get_item(4)?.extract::<Vec<Option<Vec<bool>>>>()?)
+            } else {
+                None
+            };
             let keywords = PyDict::new(py);
             keywords.set_item("index", index)?;
             keywords.set_item("columns", columns)?;
             let mut frame = module
                 .getattr("DataFrame")?
-                .call((data,), Some(&keywords))?;
+                .call((data.clone(),), Some(&keywords))?;
             if !dtypes.is_empty() {
                 let wanted = PyDict::new(py);
                 for (column, spec) in dtypes.iter() {
                     wanted.set_item(column, restored_dtype(py, &spec)?)?;
                 }
                 frame = frame.call_method1("astype", (wanted,))?;
+            }
+            if let Some(validity) = validity {
+                let mut restored = frame.extract::<PyRefMut<'_, PyDataFrame>>()?;
+                if validity.len() != restored.inner.num_columns() {
+                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                        "invalid nullable float validity in pickle",
+                    ));
+                }
+                let mut columns = Vec::with_capacity(validity.len());
+                for (position, mask) in validity.into_iter().enumerate() {
+                    let column = restored
+                        .inner
+                        .column_at(position)
+                        .expect("pickle column position in bounds");
+                    let name = restored
+                        .inner
+                        .column_name_at(position)
+                        .expect("pickle column position in bounds");
+                    columns.push(restored_masked_float_column(
+                        column,
+                        &data.get_item(name)?,
+                        mask,
+                    )?);
+                }
+                restored.inner = restored.inner.with_columns_at_positions(columns);
             }
             Ok(frame.unbind())
         }

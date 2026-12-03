@@ -196,7 +196,6 @@ fn conditional_selection_carries_the_selected_payload_and_mask() {
     );
 }
 
-
 fn rearranged_columns(source: &Column) -> Vec<(Column, Vec<usize>)> {
     let selected = Column::from_bool_values(vec![true, false, true, true]);
     vec![

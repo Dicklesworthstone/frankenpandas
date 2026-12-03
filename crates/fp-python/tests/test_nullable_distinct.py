@@ -1,6 +1,8 @@
 """Computed NaN and masked NA remain distinct in nullable float statistics."""
 
+import copy
 import math
+import pickle
 
 import numpy as np
 import pandas as pd
@@ -123,3 +125,97 @@ def test_nullable_distinct_6f379_plain_float_negative_controls(dtype, shape, dro
     for got, want in zip(actual_unique, expected_unique):
         assert_scalar(got, want)
     assert_counts(actual.value_counts(dropna=dropna), expected.value_counts(dropna=dropna))
+
+
+def pickle_object(module, dtype, shape, container):
+    series = source(module, dtype, shape)
+    if container == "series":
+        return series
+    counter = module.Series(
+        list(range(len(series))), dtype="Int64", name="counter"
+    )
+    return module.DataFrame({"data": series, "counter": counter})
+
+
+def assert_pickled_object(actual, expected):
+    if isinstance(expected, pd.DataFrame):
+        assert actual.columns.tolist() == expected.columns.tolist()
+        assert actual.shape == expected.shape
+        for column in expected.columns:
+            assert_counts(actual[column], expected[column])
+    else:
+        assert_counts(actual, expected)
+
+
+def restore_object(value, mode):
+    if mode == "deepcopy":
+        return copy.deepcopy(value)
+    return pickle.loads(pickle.dumps(value, protocol=mode))
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "Float32"])
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("container", ["series", "frame"])
+@pytest.mark.parametrize("mode", [0, pickle.HIGHEST_PROTOCOL, "deepcopy"])
+def test_nullable_pickle_6f379_preserves_present_nan_and_na(
+    dtype, shape, container, mode
+):
+    actual = restore_object(pickle_object(fp, dtype, shape, container), mode)
+    expected = restore_object(pickle_object(pd, dtype, shape, container), mode)
+    assert_pickled_object(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("shape", ["mixed", "missing", "empty"])
+@pytest.mark.parametrize("container", ["series", "frame"])
+@pytest.mark.parametrize("mode", [0, pickle.HIGHEST_PROTOCOL, "deepcopy"])
+def test_nullable_pickle_6f379_plain_float_controls(
+    dtype, shape, container, mode
+):
+    actual = restore_object(pickle_object(fp, dtype, shape, container), mode)
+    expected = restore_object(pickle_object(pd, dtype, shape, container), mode)
+    assert_pickled_object(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "Float32"])
+@pytest.mark.parametrize("shape", ["finite", "missing", "empty"])
+@pytest.mark.parametrize("container", ["series", "frame"])
+def test_nullable_pickle_6f379_reads_existing_four_field_payloads(
+    dtype, shape, container
+):
+    original = pickle_object(fp, dtype, shape, container)
+    restore, (kind, payload) = original.__reduce__()
+    actual = restore(kind, payload[:4])
+    expected = pickle_object(pd, dtype, shape, container)
+    assert_pickled_object(actual, expected)
+
+
+@pytest.mark.parametrize("container", ["series", "frame"])
+def test_nullable_pickle_6f379_rejects_incorrect_mask_lengths(container):
+    original = pickle_object(fp, "Float64", "mixed", container)
+    restore, (kind, payload) = original.__reduce__()
+    invalid = [True] if container == "series" else [[True], None]
+    with pytest.raises(ValueError, match="invalid nullable float validity"):
+        restore(kind, (*payload[:4], invalid))
+
+
+def test_nullable_pickle_6f379_rejects_incorrect_column_mask_count():
+    original = pickle_object(fp, "Float64", "mixed", "frame")
+    restore, (kind, payload) = original.__reduce__()
+    with pytest.raises(ValueError, match="invalid nullable float validity"):
+        restore(kind, (*payload[:4], []))
+
+
+def test_nullable_pickle_6f379_rejects_mask_on_nonnullable_column():
+    original = pickle_object(fp, "float64", "finite", "series")
+    restore, (kind, payload) = original.__reduce__()
+    with pytest.raises(ValueError, match="invalid nullable float validity"):
+        restore(kind, (*payload[:4], [True] * len(original)))
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "Float32", "float64", "float32"])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_nullable_hasnans_6f379_agrees_with_missing_mask(dtype, shape):
+    actual, expected = source(fp, dtype, shape), source(pd, dtype, shape)
+    assert actual.hasnans == expected.hasnans
+    assert actual.hasnans == any(actual.isna().tolist())

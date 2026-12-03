@@ -82,3 +82,48 @@ fn series_all_valid_unchanged() {
     assert!((as_f64(s.var().unwrap()) - 5.0 / 3.0).abs() < 1e-12);
     assert!((as_f64(s.std().unwrap()) - (5.0_f64 / 3.0).sqrt()).abs() < 1e-12);
 }
+
+#[test]
+fn nullable_float_hasnans_uses_mask_instead_of_present_nan() {
+    let valid = Column::from_nullable_f64_values_with_validity(
+        vec![f64::NAN, 2.0],
+        fp_columnar::ValidityMask::all_valid(2),
+    );
+    for column in [
+        valid.clone(),
+        valid
+            .cast_to_width(fp_types::NumericWidth::Float32, true)
+            .unwrap(),
+    ] {
+        let s = Series::new(
+            "v",
+            Index::new_known_unique_int64_unit_range(0, 2),
+            column,
+        )
+        .unwrap();
+        assert!(!s.hasnans());
+        assert!(matches!(s.values()[0], Scalar::Float64(value) if value.is_nan()));
+    }
+
+    let mut mask = fp_columnar::ValidityMask::all_valid(2);
+    mask.set(1, false);
+    let s = Series::new(
+        "v",
+        Index::new_known_unique_int64_unit_range(0, 2),
+        Column::from_nullable_f64_values_with_validity(vec![f64::NAN, 2.0], mask),
+    )
+    .unwrap();
+    assert!(s.hasnans());
+
+    let empty = Series::new(
+        "v",
+        Index::new_known_unique_int64_unit_range(0, 0),
+        Column::from_nullable_f64_values_with_validity(
+            vec![],
+            fp_columnar::ValidityMask::all_valid(0),
+        ),
+    )
+    .unwrap();
+    assert!(!empty.hasnans());
+    assert!(series(vec![f(f64::NAN)]).hasnans());
+}
