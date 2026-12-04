@@ -44,6 +44,7 @@ fn temporal_bins_result(
     labels: Option<Vec<String>>,
     include_lowest: bool,
     duplicates: &str,
+    ordered: bool,
 ) -> PyResult<(Series, Option<BinningEdges>)> {
     if edges.contains(&Timestamp::NAT) || edges.windows(2).any(|pair| pair[0] > pair[1]) {
         return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -73,7 +74,32 @@ fn temporal_bins_result(
     } else {
         fp_types::IntervalClosed::Left
     };
+    let mut bin_to_category: Option<Vec<i64>> = None;
     let categories = match labels {
+        Some(labels) if !ordered => {
+            let mut categories = labels.clone();
+            categories.sort_unstable();
+            categories.dedup();
+            if categories.len() == labels.len() {
+                // Unique labels keep their caller-specified order.
+                labels.into_iter().map(Scalar::Utf8).collect()
+            } else {
+                // Repeated unordered labels merge their bins. Remap the
+                // codes before categorical construction validates uniqueness.
+                bin_to_category = Some(
+                    labels
+                        .iter()
+                        .map(|label| {
+                            categories
+                                .binary_search(label)
+                                .expect("each label is among its distinct categories")
+                                as i64
+                        })
+                        .collect(),
+                );
+                categories.into_iter().map(Scalar::Utf8).collect()
+            }
+        }
         Some(labels) => labels.into_iter().map(Scalar::Utf8).collect(),
         None => edges
             .windows(2)
@@ -120,11 +146,14 @@ fn temporal_bins_result(
             if position == 0 || position >= edges.len() {
                 -1
             } else {
-                (position - 1) as i64
+                let bin = position - 1;
+                bin_to_category
+                    .as_ref()
+                    .map_or(bin as i64, |mapping| mapping[bin])
             }
         })
         .collect();
-    let categorical = Series::from_categorical_codes(series.name(), codes, categories, true)
+    let categorical = Series::from_categorical_codes(series.name(), codes, categories, ordered)
         .map_err(frame_error_to_py)?;
     let binned = Series::new(
         series.name(),
@@ -145,6 +174,7 @@ pub(super) fn temporal_cut_series(
     labels: Option<Vec<String>>,
     include_lowest: bool,
     duplicates: &str,
+    ordered: bool,
 ) -> PyResult<(Series, Option<BinningEdges>)> {
     if bins.extract::<i64>().is_ok_and(|count| count <= 0) {
         return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -248,6 +278,7 @@ pub(super) fn temporal_cut_series(
             labels,
             include_lowest,
             duplicates,
+            ordered,
         );
     }
     let (edge_series, _) = binning_series(py, bins)?;
@@ -280,6 +311,7 @@ pub(super) fn temporal_cut_series(
         labels,
         include_lowest,
         duplicates,
+        ordered,
     )
 }
 
@@ -337,5 +369,6 @@ pub(super) fn temporal_qcut_series(
         labels,
         true,
         duplicates,
+        true,
     )
 }

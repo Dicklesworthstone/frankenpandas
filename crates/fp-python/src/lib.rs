@@ -39185,7 +39185,7 @@ impl PySeries {
         dropna: bool,
     ) -> PyResult<PySeries> {
         let counted = match bins.filter(|bins| !bins.is_none()) {
-            Some(bins) => cut_series(py, &self.inner, bins, true, None, 3, true, "raise")?.0,
+            Some(bins) => cut_series(py, &self.inner, bins, true, None, 3, true, "raise", true)?.0,
             None => self.inner.clone(),
         };
         let r = if bins.is_some_and(|bins| !bins.is_none()) {
@@ -96715,6 +96715,7 @@ fn cut(
             precision,
             include_lowest,
             duplicates,
+            true,
         )?;
         return binned_result(py, bin_codes(&binned)?, series_input, true, retbins, edges);
     }
@@ -96749,6 +96750,7 @@ fn cut(
         precision,
         include_lowest,
         duplicates,
+        ordered,
     )?;
     if ordered {
         return binned_result(py, binned, series_input, false, retbins, edges);
@@ -96910,6 +96912,7 @@ fn cut_series(
     precision: usize,
     include_lowest: bool,
     duplicates: &str,
+    ordered: bool,
 ) -> PyResult<(Series, Option<BinningEdges>)> {
     if matches!(
         series.dtype(),
@@ -96923,6 +96926,7 @@ fn cut_series(
             labels,
             include_lowest,
             duplicates,
+            ordered,
         );
     }
     // precision sets the digits of the interval labels (only pandas' 3 was

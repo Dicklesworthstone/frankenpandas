@@ -152,6 +152,47 @@ def test_temporal_cut_custom_labels_and_codes(kind, labels):
 
 
 @pytest.mark.parametrize("kind", ["datetime", "timedelta", "zoned"])
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("series", [False, True])
+@pytest.mark.parametrize("labels", [["z", "a", "z"], ["same"] * 3, ["z", "a", "m"]])
+def test_temporal_cut_unordered_labels_merge_bins(kind, explicit, series, labels):
+    def run(module):
+        values = temporal_values(module, kind)
+        bins = (
+            temporal_values(module, kind, missing=False).take([0, 1, 3, 4])
+            if explicit
+            else 3
+        )
+        if series:
+            values = module.Series(values, index=list("abcdef"), name="when")
+        return module.cut(values, bins, labels=labels, ordered=False, retbins=True)
+
+    (actual, actual_bins), (expected, expected_bins) = run(fp), run(pd)
+    assert_bins(actual_bins, expected_bins)
+    assert type(actual).__name__ == type(expected).__name__
+    if series:
+        assert actual.name == expected.name
+        assert actual.index.tolist() == expected.index.tolist()
+        actual, expected = actual.array, expected.array
+    assert actual.categories.tolist() == expected.categories.tolist()
+    assert actual.ordered is False
+    np.testing.assert_array_equal(actual.codes, expected.codes)
+    assert [None if pd.isna(value) else value for value in actual] == [
+        None if pd.isna(value) else value for value in expected
+    ]
+
+
+@pytest.mark.parametrize("kind", ["datetime", "timedelta", "zoned"])
+@pytest.mark.parametrize("method", ["cut", "qcut"])
+def test_temporal_ordered_bins_reject_duplicate_labels(kind, method):
+    for module in (pd, fp):
+        with pytest.raises(ValueError, match="unique"):
+            getattr(module, method)(
+                temporal_values(module, kind), 2, labels=["same", "same"]
+            )
+
+
+@pytest.mark.parametrize("kind", ["datetime", "timedelta", "zoned"])
 @pytest.mark.parametrize("q", [2, 4, [0.0, 0.25, 0.75, 1.0]])
 def test_temporal_qcut_quantiles(kind, q):
     def run(module):

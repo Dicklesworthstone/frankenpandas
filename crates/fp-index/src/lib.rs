@@ -22381,8 +22381,8 @@ impl IntervalIndex {
             values: self
                 .values
                 .iter()
-                .cloned()
                 .filter(|iv| !iv.left.is_nan() && !iv.right.is_nan())
+                .cloned()
                 .collect(),
             closed: self.closed,
             name: self.name.clone(),
