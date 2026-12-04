@@ -179,7 +179,11 @@ fn apply(state: State, c: &Call, frames: &BTreeMap<String, DataFrame>) -> Result
                 cols.push(&col);
                 df.select_columns(&cols).map_err(fail)?
             };
-            groupby_call(&sub, &by, c)
+            // df.groupby(k)["col"].sum() is a Series in pandas, so the one column comes back out as one.
+            match groupby_call(&sub, &by, c)? {
+                State::Frame(f) if c.m != "agg" && c.m != "aggregate" && f.column(&col).is_some() => Ok(State::Series(column_series(&f, &col)?)),
+                other => Ok(other),
+            }
         }
         State::Rolling(s, w) => {
             c.only(&[])?;

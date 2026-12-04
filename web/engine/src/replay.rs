@@ -149,7 +149,6 @@ fn execute(p: &Packet, ledger: &mut EvidenceLedger) -> Result<Out, String> {
         "dataframe_merge" => {
             let l = frame_of(need(&p.frame, "frame")?)?;
             let r = frame_of(need(&p.frame_right, "frame_right")?)?;
-            let on = need(&p.merge_on, "merge_on")?;
             let how = match p.join_type.as_deref().unwrap_or("inner") {
                 "inner" => JoinType::Inner,
                 "left" => JoinType::Left,
@@ -158,7 +157,14 @@ fn execute(p: &Packet, ledger: &mut EvidenceLedger) -> Result<Out, String> {
                 "cross" => JoinType::Cross,
                 other => return Err(format!("unknown join_type {other}")),
             };
-            let m = frankenpandas::merge_dataframes_on(&l, &r, &[on.as_str()], how).map_err(fail)?;
+            // A cross join takes no keys. (The page leaves out the packet that passes keys to one:
+            // that rejection is the harness's argument check, not a FrankenPandas call.)
+            let on: Vec<&str> = match (&how, &p.merge_on) {
+                (JoinType::Cross, _) => Vec::new(),
+                (_, Some(on)) => vec![on.as_str()],
+                (_, None) => return Err("this packet has no `merge_on`".to_owned()),
+            };
+            let m = frankenpandas::merge_dataframes_on(&l, &r, &on, how).map_err(fail)?;
             DataFrame::new_with_column_order(m.index, m.columns, m.column_order).map(Out::Frame).map_err(fail)
         }
         other => Err(format!("this page replays {}; `{other}` runs in the CI harness", SUPPORTED.join(", "))),
