@@ -1,0 +1,36 @@
+[package]
+name = "fp-web"
+version = "0.0.1"
+edition = "2024"
+license-file = "../../LICENSE"
+repository = "https://github.com/Dicklesworthstone/frankenpandas"
+description = "The website's in-browser engine: the FrankenPandas crates compiled to a WASI command that reads one JSON request on stdin and writes one JSON response on stdout. It exists to show the real code running in a browser."
+publish = false
+
+# A workspace of its own: the site's engine is not a member of the product
+# workspace, its gates or its release, and builds only for wasm32-wasip1.
+[workspace]
+
+[[bin]]
+name = "fp-web"
+path = "src/main.rs"
+
+[features]
+# The IO round trips and SVG plots live in a second module (fp-io.wasm) that
+# the page loads only when that chapter scrolls into view.
+io = []
+
+[dependencies]
+frankenpandas = { path = "../../crates/frankenpandas", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

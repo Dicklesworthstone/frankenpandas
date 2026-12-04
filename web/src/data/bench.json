@@ -1,0 +1,2582 @@
+{
+ "source": "artifacts/bench via scripts/gen_perf_scorecard.py",
+ "newest_row": "2026-09-09",
+ "certified_lanes": 146,
+ "total_lanes": 364,
+ "rows": 1351,
+ "overall_geomean": 3.97,
+ "single_thread": {
+  "lanes": 80,
+  "geomean": 3.849
+ },
+ "wins": 136,
+ "losses": 10,
+ "categories": {
+  "dataframe_ops": {
+   "certified": 35,
+   "lanes": 83,
+   "geomean": 4.581,
+   "losses": 4
+  },
+  "datetime": {
+   "certified": 4,
+   "lanes": 14,
+   "geomean": 3.268,
+   "losses": 0
+  },
+  "groupby": {
+   "certified": 9,
+   "lanes": 90,
+   "geomean": 4.718,
+   "losses": 0
+  },
+  "indexing": {
+   "certified": 9,
+   "lanes": 18,
+   "geomean": 5.694,
+   "losses": 0
+  },
+  "io": {
+   "certified": 8,
+   "lanes": 26,
+   "geomean": 4.814,
+   "losses": 0
+  },
+  "joins": {
+   "certified": 4,
+   "lanes": 12,
+   "geomean": 6.816,
+   "losses": 0
+  },
+  "linalg": {
+   "certified": 3,
+   "lanes": 3,
+   "geomean": 3.073,
+   "losses": 0
+  },
+  "math_unary": {
+   "certified": 46,
+   "lanes": 65,
+   "geomean": 2.395,
+   "losses": 6
+  },
+  "pipeline": {
+   "certified": 2,
+   "lanes": 3,
+   "geomean": 4.636,
+   "losses": 0
+  },
+  "rolling": {
+   "certified": 13,
+   "lanes": 26,
+   "geomean": 5.028,
+   "losses": 0
+  },
+  "strings": {
+   "certified": 13,
+   "lanes": 24,
+   "geomean": 7.295,
+   "losses": 0
+  }
+ },
+ "hosts": [
+  {
+   "cpu": "AMD Ryzen Threadripper PRO 5975WX 32-Cores",
+   "lanes": 146,
+   "physical_cores": 32,
+   "logical_threads": 64,
+   "ram_gib": 216,
+   "kernel": "6.17.0-41-generic"
+  }
+ ],
+ "method": {
+  "order": "ABBAABBA",
+  "paired_rounds": 25,
+  "warmup_iterations": 3,
+  "bootstrap_resamples": 10000
+ },
+ "lanes": [
+  {
+   "category": "dataframe_ops",
+   "workload": "df_transpose_full_materialize",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 0.004,
+   "ci": [
+    0.0039,
+    0.004
+   ],
+   "fp_us": 11638.81,
+   "pd_us": 44.47,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_transpose_full_materialize_positional",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 0.005,
+   "ci": [
+    0.0046,
+    0.0051
+   ],
+   "fp_us": 9866.1,
+   "pd_us": 44.99,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_transpose_full_materialize",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 0.057,
+   "ci": [
+    0.055,
+    0.0586
+   ],
+   "fp_us": 965.28,
+   "pd_us": 54.77,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "floor",
+   "size": "4M",
+   "dtype": "float64",
+   "ratio": 0.31,
+   "ci": [
+    0.2856,
+    0.337
+   ],
+   "fp_us": 7155.32,
+   "pd_us": 2302.03,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": true
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "drop_duplicates",
+   "size": "100k",
+   "dtype": "float64_nan10",
+   "ratio": 0.84,
+   "ci": [
+    0.8222,
+    0.8599
+   ],
+   "fp_us": 2722.18,
+   "pd_us": 2280.51,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-31",
+   "stale": true
+  },
+  {
+   "category": "math_unary",
+   "workload": "div",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 0.885,
+   "ci": [
+    0.852,
+    0.9026
+   ],
+   "fp_us": 378.81,
+   "pd_us": 334.84,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": true
+  },
+  {
+   "category": "math_unary",
+   "workload": "expm1",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 0.895,
+   "ci": [
+    0.8939,
+    0.8979
+   ],
+   "fp_us": 288.29,
+   "pd_us": 257.99,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": true
+  },
+  {
+   "category": "math_unary",
+   "workload": "sqrt",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 0.9,
+   "ci": [
+    0.8469,
+    0.9261
+   ],
+   "fp_us": 18296.39,
+   "pd_us": 16039.27,
+   "fp_threads": 1,
+   "pd_threads": 2,
+   "measured": "2026-08-31",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 0.942,
+   "ci": [
+    0.9387,
+    0.9461
+   ],
+   "fp_us": 396.79,
+   "pd_us": 374.59,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log_int64",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 0.948,
+   "ci": [
+    0.9444,
+    0.9518
+   ],
+   "fp_us": 468.22,
+   "pd_us": 446.91,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "round2",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.099,
+   "ci": [
+    1.0916,
+    1.113
+   ],
+   "fp_us": 560.77,
+   "pd_us": 616.56,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "linalg",
+   "workload": "df_dot",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 1.125,
+   "ci": [
+    1.0725,
+    1.1549
+   ],
+   "fp_us": 139.89,
+   "pd_us": 160.55,
+   "fp_threads": 4,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": true
+  },
+  {
+   "category": "math_unary",
+   "workload": "atan2",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.128,
+   "ci": [
+    1.125,
+    1.1295
+   ],
+   "fp_us": 1004.48,
+   "pd_us": 1133.21,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "sqrt",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.157,
+   "ci": [
+    1.1449,
+    1.1705
+   ],
+   "fp_us": 125.25,
+   "pd_us": 144.51,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-17",
+   "stale": true
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "series_kurtosis",
+   "size": "100k",
+   "dtype": "float64_nan10",
+   "ratio": 1.162,
+   "ci": [
+    1.1583,
+    1.1666
+   ],
+   "fp_us": 285.04,
+   "pd_us": 331.54,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "ewm_mean",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.169,
+   "ci": [
+    1.1632,
+    1.1806
+   ],
+   "fp_us": 490.03,
+   "pd_us": 573.43,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "sqrt_int64",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.17,
+   "ci": [
+    1.1557,
+    1.2446
+   ],
+   "fp_us": 137.63,
+   "pd_us": 161.3,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": true
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "cumsum",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 1.172,
+   "ci": [
+    1.1549,
+    1.1737
+   ],
+   "fp_us": 340.27,
+   "pd_us": 397.57,
+   "fp_threads": 9,
+   "pd_threads": 1,
+   "measured": "2026-08-17",
+   "stale": true
+  },
+  {
+   "category": "indexing",
+   "workload": "iloc_slice",
+   "size": "100k",
+   "dtype": "float64_nan10",
+   "ratio": 1.182,
+   "ci": [
+    1.1765,
+    1.1855
+   ],
+   "fp_us": 10.69,
+   "pd_us": 12.62,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "series_skew",
+   "size": "100k",
+   "dtype": "float64_nan10",
+   "ratio": 1.192,
+   "ci": [
+    1.1893,
+    1.2008
+   ],
+   "fp_us": 284.95,
+   "pd_us": 340.48,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "rolling_mean_w10",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.247,
+   "ci": [
+    1.2405,
+    1.2758
+   ],
+   "fp_us": 713.51,
+   "pd_us": 904.06,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "sort_values_single",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 1.27,
+   "ci": [
+    1.2602,
+    1.2768
+   ],
+   "fp_us": 249.68,
+   "pd_us": 316.97,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_abs",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.309,
+   "ci": [
+    1.1876,
+    1.3873
+   ],
+   "fp_us": 158.27,
+   "pd_us": 206.3,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "floor",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.332,
+   "ci": [
+    1.2843,
+    1.3818
+   ],
+   "fp_us": 135.01,
+   "pd_us": 183.62,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-19",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "floor",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 1.352,
+   "ci": [
+    1.3333,
+    1.3647
+   ],
+   "fp_us": 7682.0,
+   "pd_us": 10524.19,
+   "fp_threads": 1,
+   "pd_threads": 2,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_value_counts_arrow",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.357,
+   "ci": [
+    1.3076,
+    1.4031
+   ],
+   "fp_us": 9350.44,
+   "pd_us": 12794.58,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "trunc",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 1.363,
+   "ci": [
+    1.3495,
+    1.3765
+   ],
+   "fp_us": 7470.39,
+   "pd_us": 10022.41,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "ceil",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 1.364,
+   "ci": [
+    1.349,
+    1.3763
+   ],
+   "fp_us": 7349.19,
+   "pd_us": 9998.45,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "indexing",
+   "workload": "loc_labels",
+   "size": "100k",
+   "dtype": "float64_nan10",
+   "ratio": 1.364,
+   "ci": [
+    1.3567,
+    1.3766
+   ],
+   "fp_us": 1460.18,
+   "pd_us": 1990.64,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "ceil",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.383,
+   "ci": [
+    1.3483,
+    1.4201
+   ],
+   "fp_us": 148.05,
+   "pd_us": 205.0,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-19",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "hypot",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.426,
+   "ci": [
+    1.4034,
+    1.4391
+   ],
+   "fp_us": 560.26,
+   "pd_us": 798.4,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "datetime",
+   "workload": "to_datetime",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.435,
+   "ci": [
+    1.4087,
+    1.4477
+   ],
+   "fp_us": 40256.75,
+   "pd_us": 57769.0,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "indexing",
+   "workload": "reindex",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.439,
+   "ci": [
+    1.4232,
+    1.4679
+   ],
+   "fp_us": 15465.27,
+   "pd_us": 22091.43,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "indexing",
+   "workload": "affine_index_take_arithmetic",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.442,
+   "ci": [
+    1.3636,
+    1.4642
+   ],
+   "fp_us": 36697.21,
+   "pd_us": 52322.25,
+   "fp_threads": 1,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "trunc",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.443,
+   "ci": [
+    1.3683,
+    1.5351
+   ],
+   "fp_us": 151.05,
+   "pd_us": 222.91,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-19",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_sort_arrow",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.456,
+   "ci": [
+    1.4434,
+    1.4869
+   ],
+   "fp_us": 27639.3,
+   "pd_us": 40050.97,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "df_groupby_2strkey_sum",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.502,
+   "ci": [
+    1.4728,
+    1.5388
+   ],
+   "fp_us": 4478.74,
+   "pd_us": 6710.13,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "linalg",
+   "workload": "df_dot",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.551,
+   "ci": [
+    1.4196,
+    1.6905
+   ],
+   "fp_us": 16545.57,
+   "pd_us": 26912.77,
+   "fp_threads": 62,
+   "pd_threads": 64,
+   "measured": "2026-08-19",
+   "stale": true
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_sem",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 1.569,
+   "ci": [
+    1.5443,
+    1.5928
+   ],
+   "fp_us": 350.24,
+   "pd_us": 548.81,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log10",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.582,
+   "ci": [
+    1.569,
+    1.6056
+   ],
+   "fp_us": 447.48,
+   "pd_us": 706.89,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "df_groupby_2strkey_sum",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 1.612,
+   "ci": [
+    1.5904,
+    1.6539
+   ],
+   "fp_us": 872.13,
+   "pd_us": 1430.23,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_abs",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.612,
+   "ci": [
+    1.5473,
+    1.6778
+   ],
+   "fp_us": 6107.23,
+   "pd_us": 9731.86,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 1.673,
+   "ci": [
+    1.5301,
+    1.8861
+   ],
+   "fp_us": 40.07,
+   "pd_us": 66.66,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-17",
+   "stale": true
+  },
+  {
+   "category": "math_unary",
+   "workload": "sqrt_int64",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 1.709,
+   "ci": [
+    1.6959,
+    1.7395
+   ],
+   "fp_us": 11976.16,
+   "pd_us": 20412.38,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "sqrt",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.725,
+   "ci": [
+    1.7081,
+    1.732
+   ],
+   "fp_us": 620.75,
+   "pd_us": 1074.41,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "atan",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.744,
+   "ci": [
+    1.7327,
+    1.7577
+   ],
+   "fp_us": 426.65,
+   "pd_us": 745.37,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "datetime",
+   "workload": "dt_floor",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.86,
+   "ci": [
+    1.8496,
+    1.8647
+   ],
+   "fp_us": 183.18,
+   "pd_us": 340.65,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log1p",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 1.957,
+   "ci": [
+    1.9382,
+    1.9791
+   ],
+   "fp_us": 479.61,
+   "pd_us": 934.77,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "rolling_mean_w10",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 1.969,
+   "ci": [
+    1.8745,
+    2.0643
+   ],
+   "fp_us": 7620.75,
+   "pd_us": 15004.93,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "value_counts",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 2.035,
+   "ci": [
+    2.0052,
+    2.0505
+   ],
+   "fp_us": 222.34,
+   "pd_us": 452.4,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "cbrt",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 2.047,
+   "ci": [
+    2.0288,
+    2.0635
+   ],
+   "fp_us": 549.48,
+   "pd_us": 1126.66,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 2.096,
+   "ci": [
+    2.0758,
+    2.1851
+   ],
+   "fp_us": 1600.58,
+   "pd_us": 3407.07,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "expm1",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 2.225,
+   "ci": [
+    2.2065,
+    2.2408
+   ],
+   "fp_us": 12417.64,
+   "pd_us": 27606.47,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "groupby_count",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 2.237,
+   "ci": [
+    2.2325,
+    2.2446
+   ],
+   "fp_us": 278.04,
+   "pd_us": 621.09,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log2",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 2.251,
+   "ci": [
+    2.1968,
+    2.4638
+   ],
+   "fp_us": 17621.96,
+   "pd_us": 40307.29,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log_int64",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 2.297,
+   "ci": [
+    2.2696,
+    2.329
+   ],
+   "fp_us": 20351.38,
+   "pd_us": 46814.09,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "round2",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 2.417,
+   "ci": [
+    2.2712,
+    2.4929
+   ],
+   "fp_us": 9267.04,
+   "pd_us": 21637.89,
+   "fp_threads": 1,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "astype_str_f64",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 2.429,
+   "ci": [
+    2.3697,
+    2.4622
+   ],
+   "fp_us": 727.25,
+   "pd_us": 1753.8,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "joins",
+   "workload": "join_left",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 2.489,
+   "ci": [
+    2.4036,
+    2.686
+   ],
+   "fp_us": 6538.33,
+   "pd_us": 16303.51,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "expanding_sum",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 2.521,
+   "ci": [
+    2.5043,
+    2.5399
+   ],
+   "fp_us": 305.38,
+   "pd_us": 773.34,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "pipeline",
+   "workload": "etl_job_uncached",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 2.526,
+   "ci": [
+    2.4681,
+    2.6632
+   ],
+   "fp_us": 63126.46,
+   "pd_us": 160016.58,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-09-08",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_sem",
+   "size": "100k",
+   "dtype": "float64_nan10",
+   "ratio": 2.636,
+   "ci": [
+    2.565,
+    2.687
+   ],
+   "fp_us": 2716.64,
+   "pd_us": 7045.11,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "sin",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 2.641,
+   "ci": [
+    2.6134,
+    2.6638
+   ],
+   "fp_us": 569.95,
+   "pd_us": 1506.02,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_groupby_sum_arrow",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 2.869,
+   "ci": [
+    2.8437,
+    2.9311
+   ],
+   "fp_us": 6099.84,
+   "pd_us": 17446.56,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "io",
+   "workload": "csv_read_block_view",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 3.027,
+   "ci": [
+    3.0198,
+    3.0572
+   ],
+   "fp_us": 268417.12,
+   "pd_us": 813656.7,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-09-01",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "cumsum",
+   "size": "1k",
+   "dtype": "float64",
+   "ratio": 3.206,
+   "ci": [
+    2.8135,
+    3.4125
+   ],
+   "fp_us": 19.74,
+   "pd_us": 63.08,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "io",
+   "workload": "csv_read_file_uncached",
+   "size": "200k",
+   "dtype": "float64",
+   "ratio": 3.241,
+   "ci": [
+    2.9355,
+    3.471
+   ],
+   "fp_us": 58046.97,
+   "pd_us": 190956.22,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-09-08",
+   "stale": false
+  },
+  {
+   "category": "io",
+   "workload": "csv_read_uncached",
+   "size": "200k",
+   "dtype": "float64",
+   "ratio": 3.361,
+   "ci": [
+    3.2883,
+    3.473
+   ],
+   "fp_us": 54143.24,
+   "pd_us": 184374.37,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-09-01",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log10",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 3.385,
+   "ci": [
+    3.2722,
+    3.4623
+   ],
+   "fp_us": 21922.45,
+   "pd_us": 74333.2,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "io",
+   "workload": "csv_read",
+   "size": "200k",
+   "dtype": "float64",
+   "ratio": 3.497,
+   "ci": [
+    3.457,
+    3.6179
+   ],
+   "fp_us": 48812.36,
+   "pd_us": 171598.15,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-09-01",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "atan",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 3.559,
+   "ci": [
+    3.4945,
+    3.6209
+   ],
+   "fp_us": 22232.05,
+   "pd_us": 78840.71,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "drop_duplicates",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 3.576,
+   "ci": [
+    3.4149,
+    3.6663
+   ],
+   "fp_us": 599.57,
+   "pd_us": 2147.2,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "io",
+   "workload": "csv_read",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 3.586,
+   "ci": [
+    3.5649,
+    3.6301
+   ],
+   "fp_us": 229026.21,
+   "pd_us": 821936.92,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-09-01",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "pow",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 3.594,
+   "ci": [
+    3.4855,
+    3.7453
+   ],
+   "fp_us": 2989.34,
+   "pd_us": 10707.2,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "mod",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 3.634,
+   "ci": [
+    3.6298,
+    3.6392
+   ],
+   "fp_us": 318.43,
+   "pd_us": 1157.63,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "io",
+   "workload": "csv_read",
+   "size": "2M",
+   "dtype": "float64",
+   "ratio": 3.67,
+   "ci": [
+    3.6181,
+    3.6886
+   ],
+   "fp_us": 453087.47,
+   "pd_us": 1652215.95,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-09-01",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "sqrt",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 3.73,
+   "ci": [
+    3.6805,
+    3.9268
+   ],
+   "fp_us": 11.65,
+   "pd_us": 42.93,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "cbrt",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 3.736,
+   "ci": [
+    3.6326,
+    3.8016
+   ],
+   "fp_us": 33184.22,
+   "pd_us": 124379.7,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "log1p",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 3.921,
+   "ci": [
+    3.8885,
+    3.978
+   ],
+   "fp_us": 24631.58,
+   "pd_us": 97472.06,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "sort_values_multi",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 4.074,
+   "ci": [
+    3.9745,
+    4.1587
+   ],
+   "fp_us": 729.89,
+   "pd_us": 2943.97,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_explode",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 4.15,
+   "ci": [
+    4.0025,
+    4.4371
+   ],
+   "fp_us": 579.27,
+   "pd_us": 2442.0,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "datetime",
+   "workload": "dt_date",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 4.191,
+   "ci": [
+    4.146,
+    4.2537
+   ],
+   "fp_us": 2399.85,
+   "pd_us": 10070.05,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "pow",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 4.278,
+   "ci": [
+    4.1787,
+    4.3324
+   ],
+   "fp_us": 25629.68,
+   "pd_us": 109529.2,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "io",
+   "workload": "csv_read_uncached",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 4.281,
+   "ci": [
+    4.1264,
+    4.3298
+   ],
+   "fp_us": 29166.19,
+   "pd_us": 123004.24,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-09-01",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_contains_arrow",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 4.307,
+   "ci": [
+    4.2805,
+    4.3174
+   ],
+   "fp_us": 435.43,
+   "pd_us": 1870.86,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "filter_bool_mask",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 4.625,
+   "ci": [
+    4.5391,
+    4.6465
+   ],
+   "fp_us": 65.74,
+   "pd_us": 302.01,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "atan2",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 4.864,
+   "ci": [
+    2.9134,
+    5.1525
+   ],
+   "fp_us": 2993.86,
+   "pd_us": 14622.08,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "sin",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 4.953,
+   "ci": [
+    4.5741,
+    4.9922
+   ],
+   "fp_us": 33373.99,
+   "pd_us": 166601.87,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_startswith_arrow",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 4.959,
+   "ci": [
+    4.7109,
+    5.1048
+   ],
+   "fp_us": 791.67,
+   "pd_us": 3861.52,
+   "fp_threads": 64,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "hypot",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 4.979,
+   "ci": [
+    4.6974,
+    5.0838
+   ],
+   "fp_us": 2097.93,
+   "pd_us": 10400.88,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "drop_duplicates",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 5.034,
+   "ci": [
+    4.9565,
+    5.0912
+   ],
+   "fp_us": 43.44,
+   "pd_us": 217.02,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "groupby_sum_int64",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 5.034,
+   "ci": [
+    4.9701,
+    5.0824
+   ],
+   "fp_us": 172.08,
+   "pd_us": 866.79,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_value_counts",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 5.125,
+   "ci": [
+    5.0998,
+    5.2133
+   ],
+   "fp_us": 922.29,
+   "pd_us": 4775.89,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_pivot",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 5.149,
+   "ci": [
+    5.0324,
+    5.3303
+   ],
+   "fp_us": 177.31,
+   "pd_us": 920.46,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "groupby_mean_float64",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 5.372,
+   "ci": [
+    5.3061,
+    5.4234
+   ],
+   "fp_us": 172.38,
+   "pd_us": 927.13,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_skew",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 5.387,
+   "ci": [
+    5.2233,
+    5.5811
+   ],
+   "fp_us": 308.35,
+   "pd_us": 1676.34,
+   "fp_threads": 7,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "df_groupby_rolling_mean_w10",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 5.603,
+   "ci": [
+    5.4723,
+    5.9643
+   ],
+   "fp_us": 3842.3,
+   "pd_us": 21634.46,
+   "fp_threads": 3,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "df_groupby_ewm_mean",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 5.65,
+   "ci": [
+    5.6016,
+    5.8018
+   ],
+   "fp_us": 3131.0,
+   "pd_us": 17644.03,
+   "fp_threads": 3,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "groupby_sum_int64",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 5.957,
+   "ci": [
+    5.9056,
+    5.9968
+   ],
+   "fp_us": 1626.82,
+   "pd_us": 9670.28,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "indexing",
+   "workload": "iloc_slice",
+   "size": "100k",
+   "dtype": "int64",
+   "ratio": 6.329,
+   "ci": [
+    6.3054,
+    6.3586
+   ],
+   "fp_us": 1.99,
+   "pd_us": 12.62,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "indexing",
+   "workload": "iloc_slice",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 6.428,
+   "ci": [
+    5.7612,
+    6.9351
+   ],
+   "fp_us": 3.92,
+   "pd_us": 24.66,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "df_groupby_ewm_mean",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 6.912,
+   "ci": [
+    6.8195,
+    6.9977
+   ],
+   "fp_us": 31762.36,
+   "pd_us": 220373.05,
+   "fp_threads": 3,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "df_groupby_rolling_mean_w10",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 7.16,
+   "ci": [
+    7.0504,
+    7.4409
+   ],
+   "fp_us": 34850.52,
+   "pd_us": 247632.36,
+   "fp_threads": 3,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "groupby_sem_str",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 7.206,
+   "ci": [
+    7.037,
+    7.2885
+   ],
+   "fp_us": 5292.75,
+   "pd_us": 38125.55,
+   "fp_threads": 1,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "df_groupby_expanding_mean",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 7.407,
+   "ci": [
+    7.2121,
+    7.7138
+   ],
+   "fp_us": 2572.7,
+   "pd_us": 19009.73,
+   "fp_threads": 3,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "groupby_rolling_mean_w10",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 7.592,
+   "ci": [
+    5.0364,
+    8.3329
+   ],
+   "fp_us": 30389.15,
+   "pd_us": 241372.5,
+   "fp_threads": 6,
+   "pd_threads": 2,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "floordiv",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 7.671,
+   "ci": [
+    7.534,
+    7.7245
+   ],
+   "fp_us": 173.28,
+   "pd_us": 1319.78,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "joins",
+   "workload": "join_inner_str",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 7.789,
+   "ci": [
+    7.7458,
+    7.9616
+   ],
+   "fp_us": 16718.19,
+   "pd_us": 130184.09,
+   "fp_threads": 3,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "mod",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 8.12,
+   "ci": [
+    8.0475,
+    8.2382
+   ],
+   "fp_us": 14307.71,
+   "pd_us": 116628.42,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "rolling_apply_stateful",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 8.165,
+   "ci": [
+    8.0089,
+    8.3845
+   ],
+   "fp_us": 2080.41,
+   "pd_us": 16831.36,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_explode_string_python",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 8.285,
+   "ci": [
+    8.1428,
+    8.5
+   ],
+   "fp_us": 58784.39,
+   "pd_us": 489055.42,
+   "fp_threads": 1,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "pipeline",
+   "workload": "etl_job_uncached",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 8.507,
+   "ci": [
+    8.0337,
+    8.9847
+   ],
+   "fp_us": 797.19,
+   "pd_us": 6950.11,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-09-08",
+   "stale": false
+  },
+  {
+   "category": "rolling",
+   "workload": "df_groupby_expanding_mean",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 8.614,
+   "ci": [
+    8.3306,
+    8.7966
+   ],
+   "fp_us": 28693.45,
+   "pd_us": 245598.82,
+   "fp_threads": 3,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "joins",
+   "workload": "join_inner",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 9.371,
+   "ci": [
+    9.2716,
+    9.6181
+   ],
+   "fp_us": 2736.83,
+   "pd_us": 25669.83,
+   "fp_threads": 7,
+   "pd_threads": 2,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "indexing",
+   "workload": "loc_labels",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 9.433,
+   "ci": [
+    9.3367,
+    9.7713
+   ],
+   "fp_us": 3364.2,
+   "pd_us": 32250.99,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "floordiv",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 9.772,
+   "ci": [
+    9.4932,
+    9.8659
+   ],
+   "fp_us": 13741.79,
+   "pd_us": 133512.2,
+   "fp_threads": 8,
+   "pd_threads": 2,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_contains_arrow",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 10.052,
+   "ci": [
+    9.6923,
+    10.3939
+   ],
+   "fp_us": 1849.45,
+   "pd_us": 18447.99,
+   "fp_threads": 8,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "datetime",
+   "workload": "dt_strftime",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 10.192,
+   "ci": [
+    10.1131,
+    10.3148
+   ],
+   "fp_us": 38046.19,
+   "pd_us": 385429.11,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-16",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_sort",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 10.225,
+   "ci": [
+    10.0208,
+    10.4392
+   ],
+   "fp_us": 30300.16,
+   "pd_us": 309831.67,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-06",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_sort",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 10.639,
+   "ci": [
+    10.3114,
+    10.7841
+   ],
+   "fp_us": 2621.52,
+   "pd_us": 27723.06,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "groupby_var_str",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 11.0,
+   "ci": [
+    10.7875,
+    11.365
+   ],
+   "fp_us": 3271.08,
+   "pd_us": 36436.6,
+   "fp_threads": 1,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "indexing",
+   "workload": "loc_labels",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 11.379,
+   "ci": [
+    10.1669,
+    11.5811
+   ],
+   "fp_us": 26.99,
+   "pd_us": 311.29,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_len",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 11.534,
+   "ci": [
+    10.9223,
+    13.0219
+   ],
+   "fp_us": 899.15,
+   "pd_us": 10412.49,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "joins",
+   "workload": "join_inner_validate_one_to_many",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 11.883,
+   "ci": [
+    11.7024,
+    12.0125
+   ],
+   "fp_us": 18791.21,
+   "pd_us": 224793.76,
+   "fp_threads": 7,
+   "pd_threads": 2,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "cumsum",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 12.229,
+   "ci": [
+    11.3275,
+    12.7147
+   ],
+   "fp_us": 6952.98,
+   "pd_us": 83799.94,
+   "fp_threads": 10,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": true
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_sem",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 14.862,
+   "ci": [
+    14.6872,
+    15.2406
+   ],
+   "fp_us": 6353.47,
+   "pd_us": 94560.89,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_contains_arrow",
+   "size": "10M",
+   "dtype": "float64",
+   "ratio": 15.667,
+   "ci": [
+    14.7048,
+    15.8309
+   ],
+   "fp_us": 11262.76,
+   "pd_us": 175496.82,
+   "fp_threads": 62,
+   "pd_threads": 2,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "linalg",
+   "workload": "df_dot",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 16.63,
+   "ci": [
+    15.4822,
+    17.126
+   ],
+   "fp_us": 910.82,
+   "pd_us": 15309.54,
+   "fp_threads": 63,
+   "pd_threads": 64,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "groupby",
+   "workload": "groupby_min_str",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 16.757,
+   "ci": [
+    16.1907,
+    17.0109
+   ],
+   "fp_us": 2090.89,
+   "pd_us": 34697.75,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "series_kurtosis",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 17.773,
+   "ci": [
+    16.8861,
+    17.9415
+   ],
+   "fp_us": 496.76,
+   "pd_us": 8862.3,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "series_skew",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 19.273,
+   "ci": [
+    18.6452,
+    19.8867
+   ],
+   "fp_us": 491.82,
+   "pd_us": 9479.57,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "math_unary",
+   "workload": "sqrt",
+   "size": "1k",
+   "dtype": "float64",
+   "ratio": 25.939,
+   "ci": [
+    24.637,
+    26.6121
+   ],
+   "fp_us": 1.26,
+   "pd_us": 32.94,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-28",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_skew",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 28.806,
+   "ci": [
+    27.3613,
+    33.7998
+   ],
+   "fp_us": 3183.89,
+   "pd_us": 90415.28,
+   "fp_threads": 10,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_len",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 28.962,
+   "ci": [
+    27.2773,
+    30.5051
+   ],
+   "fp_us": 31.91,
+   "pd_us": 970.57,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": true
+  },
+  {
+   "category": "rolling",
+   "workload": "expanding_apply_stateful",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 29.298,
+   "ci": [
+    28.7364,
+    29.7842
+   ],
+   "fp_us": 703.24,
+   "pd_us": 20557.03,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_melt",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 30.383,
+   "ci": [
+    30.1325,
+    30.6097
+   ],
+   "fp_us": 103.38,
+   "pd_us": 3163.55,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-27",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_transpose_materialized_clone",
+   "size": "1k",
+   "dtype": "float64",
+   "ratio": 32.964,
+   "ci": [
+    31.5008,
+    33.5417
+   ],
+   "fp_us": 865.2,
+   "pd_us": 28515.34,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "io",
+   "workload": "json_read_records",
+   "size": "1M",
+   "dtype": "float64",
+   "ratio": 44.384,
+   "ci": [
+    42.5208,
+    47.2551
+   ],
+   "fp_us": 73292.48,
+   "pd_us": 3267272.54,
+   "fp_threads": 16,
+   "pd_threads": 2,
+   "measured": "2026-08-31",
+   "stale": false
+  },
+  {
+   "category": "strings",
+   "workload": "str_len",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 46.687,
+   "ci": [
+    45.8536,
+    51.1294
+   ],
+   "fp_us": 3.27,
+   "pd_us": 152.11,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_transpose_materialize",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 96.482,
+   "ci": [
+    94.2554,
+    100.985
+   ],
+   "fp_us": 1.69,
+   "pd_us": 160.98,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-18",
+   "stale": true
+  },
+  {
+   "category": "math_unary",
+   "workload": "floor",
+   "size": "100",
+   "dtype": "float64",
+   "ratio": 151.171,
+   "ci": [
+    125.2591,
+    158.2475
+   ],
+   "fp_us": 0.2,
+   "pd_us": 29.35,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-17",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_apply_row",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 220.116,
+   "ci": [
+    213.9117,
+    224.7451
+   ],
+   "fp_us": 446.17,
+   "pd_us": 99104.88,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_iterrows",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 270.952,
+   "ci": [
+    264.085,
+    280.8152
+   ],
+   "fp_us": 515.29,
+   "pd_us": 141478.81,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": true
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_transpose",
+   "size": "10k",
+   "dtype": "float64",
+   "ratio": 279.019,
+   "ci": [
+    273.7263,
+    287.3546
+   ],
+   "fp_us": 1176.22,
+   "pd_us": 330705.33,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-24",
+   "stale": false
+  },
+  {
+   "category": "indexing",
+   "workload": "range_index_values",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 430.967,
+   "ci": [
+    407.2,
+    448.85
+   ],
+   "fp_us": 0.03,
+   "pd_us": 13.26,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  },
+  {
+   "category": "dataframe_ops",
+   "workload": "df_transpose_materialize",
+   "size": "100k",
+   "dtype": "float64",
+   "ratio": 533.314,
+   "ci": [
+    501.6468,
+    552.2254
+   ],
+   "fp_us": 1.87,
+   "pd_us": 1011.08,
+   "fp_threads": 1,
+   "pd_threads": 1,
+   "measured": "2026-08-26",
+   "stale": false
+  }
+ ]
+}
