@@ -217,7 +217,7 @@ fn poison_numeric_scalar(value: &Scalar) -> Scalar {
         Scalar::Timedelta64(_) => Scalar::Timedelta64(Timedelta::NANOS_PER_HOUR),
         Scalar::Datetime64(v) => Scalar::Datetime64(v.saturating_add(1)),
         Scalar::Period(v) => Scalar::Period(v.shift(1)),
-        Scalar::Interval(iv) => Scalar::Interval(*iv),
+        Scalar::Interval(iv) => Scalar::Interval(iv.clone()),
         Scalar::Object(object) => Scalar::Object(object.clone()),
     }
 }

@@ -33340,18 +33340,24 @@ def test_interval_of_timestamps_and_timedeltas_like_pandas_1qj7z(case: str) -> N
 
 
 @pytest.mark.skipif(fpd is None, reason="frankenpandas not installed")
-def test_index_of_timestamp_intervals_refused_until_held_1qj7z() -> None:
-    # Not parity: pandas builds interval[datetime64[ns]]. An Index says it
-    # cannot yet rather than rounding the nanoseconds into float intervals;
-    # a Series keeps the exact Interval objects, as object cells.
-    with pytest.raises(NotImplementedError, match="1qj7z"):
-        fpd.IntervalIndex([_1qj7z_days(fpd)])
-    with pytest.raises(NotImplementedError, match="1qj7z"):
-        fpd.Index([_1qj7z_days(fpd)])
-    held = fpd.Series([_1qj7z_days(fpd)])
-    assert str(held.dtype) == "object"
-    assert held.iloc[0] == _1qj7z_days(fpd)
-    assert str(held.iloc[0].right) == "2024-02-01 00:00:00"
+@pytest.mark.parametrize("constructor", ["IntervalIndex", "Index", "Series"])
+def test_index_and_series_of_timestamp_intervals_like_pandas_1qj7z(constructor: str) -> None:
+    def run(m: Any) -> Any:
+        value = _1qj7z_days(m)
+        held = getattr(m, constructor)([value])
+        interval = held.iloc[0] if constructor == "Series" else held[0]
+        return (
+            str(held.dtype),
+            type(interval).__name__,
+            type(interval.left).__name__,
+            type(interval.right).__name__,
+            interval.left.value,
+            interval.right.value,
+            interval.closed,
+            interval == value,
+        )
+
+    assert run(fpd) == run(pd)
 
 
 def _e186m_frames(m: Any) -> dict[str, Any]:

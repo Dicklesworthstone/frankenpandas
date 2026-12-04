@@ -2328,8 +2328,8 @@ impl AsDType for IntervalDtype {
 impl std::fmt::Display for IntervalDtype {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.closed {
-            Some(c) => write!(f, "interval[{}, {c}]", self.subtype.name()),
-            None => write!(f, "interval[{}]", self.subtype.name()),
+            Some(c) => write!(f, "interval[{}, {c}]", self.subtype.display_name()),
+            None => write!(f, "interval[{}]", self.subtype.display_name()),
         }
     }
 }
@@ -2909,11 +2909,7 @@ impl Scalar {
             (Self::Period(a), Self::Period(b)) if a.freq == b.freq => {
                 Some(a.ordinal.cmp(&b.ordinal))
             }
-            (Self::Interval(a), Self::Interval(b)) => Some(
-                a.left
-                    .partial_cmp(&b.left)?
-                    .then(a.right.partial_cmp(&b.right)?),
-            ),
+            (Self::Interval(a), Self::Interval(b)) => a.python_cmp(b),
             (Self::Object(a), Self::Object(b)) => a.python_cmp(b),
             _ if numeric(self) && numeric(other) => {
                 self.to_f64().ok()?.partial_cmp(&other.to_f64().ok()?)
@@ -3238,9 +3234,9 @@ impl Scalar {
 
     /// Returns the [`Interval`] if this is a [`Scalar::Interval`] variant.
     #[must_use]
-    pub const fn as_interval(&self) -> Option<Interval> {
+    pub fn as_interval(&self) -> Option<Interval> {
         match self {
-            Self::Interval(i) => Some(*i),
+            Self::Interval(i) => Some(i.clone()),
             _ => None,
         }
     }
@@ -3329,7 +3325,9 @@ impl Scalar {
             // == Interval(0.0, 3.0)), but interval[int64] and
             // interval[float64] are different pandas dtypes - '(0, 3]' and
             // '(0.0, 3.0]' (fvsao.54).
-            (Self::Interval(a), Self::Interval(b)) => a == b && a.subtype == b.subtype,
+            (Self::Interval(a), Self::Interval(b)) => {
+                a == b && a.subtype_name() == b.subtype_name()
+            }
             _ => self == other,
         }
     }
@@ -3436,16 +3434,7 @@ impl Scalar {
                     a.ordinal.cmp(&b.ordinal)
                 }
             }
-            (Self::Interval(a), Self::Interval(b)) => a
-                .left
-                .partial_cmp(&b.left)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    a.right
-                        .partial_cmp(&b.right)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .then_with(|| a.closed.cmp(&b.closed)),
+            (Self::Interval(a), Self::Interval(b)) => a.cmp(b),
             // Object cells (dates, lists) in Python's order (fvsao.66).
             (Self::Object(a), Self::Object(b)) => a.cmp(b),
             // Cross-numeric comparison
@@ -3618,6 +3607,8 @@ pub enum TypeError {
     IntervalStepDoesNotDivide { step: f64, span: f64 },
     #[error("interval_range requires exactly 3 of (start, end, periods, freq) to be specified")]
     IntervalRangeParameterCount,
+    #[error("{0}")]
+    InvalidInterval(String),
     #[error("cannot parse '{value}' as {target}")]
     ValueNotParseable { value: String, target: String },
     #[error("{0}")]
@@ -8686,7 +8677,7 @@ pub fn nanmin(values: &[Scalar]) -> Scalar {
                 if a.left.is_nan() || a.right.is_nan() || b.left.is_nan() || b.right.is_nan() {
                     return Scalar::Null(NullKind::NaN);
                 }
-                if (b.left, b.right) < (a.left, a.right) {
+                if b.python_cmp(a).is_some_and(std::cmp::Ordering::is_lt) {
                     min = Some(v)
                 }
             }
@@ -8760,7 +8751,7 @@ pub fn nanmax(values: &[Scalar]) -> Scalar {
                 if a.left.is_nan() || a.right.is_nan() || b.left.is_nan() || b.right.is_nan() {
                     return Scalar::Null(NullKind::NaN);
                 }
-                if (b.left, b.right) > (a.left, a.right) {
+                if b.python_cmp(a).is_some_and(std::cmp::Ordering::is_gt) {
                     max = Some(v)
                 }
             }
@@ -9583,7 +9574,7 @@ fn is_interval_input(values: &[Scalar]) -> bool {
 /// than declining. This is also why the comparison is a plain `<`/`>` on a
 /// tuple rather than `partial_cmp().unwrap()`, which would panic.
 fn nanarg_interval(values: &[Scalar], find_max: bool) -> Option<usize> {
-    let mut best: Option<(usize, (f64, f64))> = None;
+    let mut best: Option<(usize, &Interval)> = None;
     for (index, value) in values.iter().enumerate() {
         if value.is_missing() {
             continue;
@@ -9594,7 +9585,7 @@ fn nanarg_interval(values: &[Scalar], find_max: bool) -> Option<usize> {
         if iv.left.is_nan() || iv.right.is_nan() {
             return None;
         }
-        let key = (iv.left, iv.right);
+        let key = iv;
         match best {
             None => best = Some((index, key)),
             // Strict comparison keeps the FIRST occurrence of a duplicated
@@ -10029,7 +10020,7 @@ pub fn nannunique(values: &[Scalar]) -> Scalar {
         Timedelta64(i64),
         Datetime64(i64),
         Period(i64, PeriodFreq),
-        Interval(u64, u64, IntervalClosed),
+        Interval(IntervalKey),
         Object(&'a ObjectValue),
     }
 
@@ -10056,11 +10047,7 @@ pub fn nannunique(values: &[Scalar]) -> Scalar {
             Scalar::Timedelta64(v) => ScalarKey::Timedelta64(*v),
             Scalar::Datetime64(v) => ScalarKey::Datetime64(*v),
             Scalar::Period(p) => ScalarKey::Period(p.ordinal, p.freq),
-            Scalar::Interval(v) => ScalarKey::Interval(
-                normalized_float_bits(v.left),
-                normalized_float_bits(v.right),
-                v.closed,
-            ),
+            Scalar::Interval(v) => ScalarKey::Interval(v.key()),
             Scalar::Object(object) => ScalarKey::Object(object),
             Scalar::Null(_) => continue,
         };
@@ -10122,6 +10109,16 @@ impl IntervalClosed {
     pub const fn right_closed(self) -> bool {
         matches!(self, Self::Right | Self::Both)
     }
+
+    /// pandas compares closure names lexicographically when endpoints tie.
+    const fn order_key(self) -> u8 {
+        match self {
+            Self::Both => 0,
+            Self::Left => 1,
+            Self::Neither => 2,
+            Self::Right => 3,
+        }
+    }
 }
 
 impl std::fmt::Display for IntervalClosed {
@@ -10164,13 +10161,92 @@ impl IntervalSubtype {
     }
 }
 
-/// A bounded numeric interval between two `f64` endpoints.
+/// The kind and display zone of exact temporal interval endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemporalIntervalKind {
+    Datetime { tz: Option<String> },
+    Timedelta,
+}
+
+impl TemporalIntervalKind {
+    /// Aware timestamps compare by UTC instant across zones. Naive timestamps,
+    /// aware timestamps and durations belong to different comparison domains.
+    #[must_use]
+    pub fn compatible(&self, other: &Self) -> bool {
+        self.rank() == other.rank()
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Timedelta => 1,
+            Self::Datetime { tz: None } => 2,
+            Self::Datetime { tz: Some(_) } => 3,
+        }
+    }
+
+    #[must_use]
+    pub fn subtype_name(&self) -> String {
+        match self {
+            Self::Timedelta => "timedelta64[ns]".to_owned(),
+            Self::Datetime { tz: None } => "datetime64[ns]".to_owned(),
+            Self::Datetime { tz: Some(tz) } => format!("datetime64[ns, {tz}]"),
+        }
+    }
+}
+
+/// Exact nanosecond endpoints. Numeric fields in [`Interval`] are never used
+/// for temporal identity, ordering, containment, arithmetic or presentation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemporalInterval {
+    pub left: i64,
+    pub right: i64,
+    pub kind: TemporalIntervalKind,
+}
+
+/// Owned key for interval distinct/grouping operations. Temporal nanoseconds
+/// stay integer bits, and their comparison domain cannot collide with numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IntervalKey {
+    kind: u8,
+    left: u64,
+    right: u64,
+    closed: IntervalClosed,
+}
+
+impl Ord for IntervalKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.kind
+            .cmp(&other.kind)
+            .then_with(|| {
+                if self.kind == 0 {
+                    f64::from_bits(self.left)
+                        .total_cmp(&f64::from_bits(other.left))
+                        .then_with(|| {
+                            f64::from_bits(self.right).total_cmp(&f64::from_bits(other.right))
+                        })
+                } else {
+                    (self.left as i64)
+                        .cmp(&(other.left as i64))
+                        .then_with(|| (self.right as i64).cmp(&(other.right as i64)))
+                }
+            })
+            .then_with(|| self.closed.order_key().cmp(&other.closed.order_key()))
+    }
+}
+
+impl PartialOrd for IntervalKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A bounded numeric or temporal interval.
 ///
 /// Matches `pd.Interval(left, right, closed)` on the numeric-subtype path.
 /// Accessors match pandas: `.left`, `.right`, `.closed`, `.length`, `.mid`,
 /// `.contains`, `.is_empty`, `.overlaps`. Equality ignores the `subtype`, as
 /// pandas' `Interval(0, 3) == Interval(0.0, 3.0)`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Interval {
     pub left: f64,
     pub right: f64,
@@ -10179,11 +10255,23 @@ pub struct Interval {
     /// The endpoints' type as pandas reports and prints it.
     #[serde(default, skip_serializing_if = "IntervalSubtype::is_float")]
     pub subtype: IntervalSubtype,
+    /// Boxed only for temporal values, so numeric intervals do not allocate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal: Option<Box<TemporalInterval>>,
 }
 
 impl PartialEq for Interval {
     fn eq(&self, other: &Self) -> bool {
-        self.left == other.left && self.right == other.right && self.closed == other.closed
+        self.closed == other.closed
+            && match (&self.temporal, &other.temporal) {
+                (None, None) => self.left == other.left && self.right == other.right,
+                (Some(left), Some(right)) => {
+                    left.kind.compatible(&right.kind)
+                        && left.left == right.left
+                        && left.right == right.right
+                }
+                _ => false,
+            }
     }
 }
 
@@ -10197,15 +10285,48 @@ impl Interval {
     fn endpoint_key(value: f64) -> f64 {
         if value == 0.0 { 0.0 } else { value }
     }
+
+    #[must_use]
+    pub fn key(&self) -> IntervalKey {
+        match &self.temporal {
+            Some(value) => IntervalKey {
+                kind: value.kind.rank(),
+                left: value.left as u64,
+                right: value.right as u64,
+                closed: self.closed,
+            },
+            None => IntervalKey {
+                kind: 0,
+                left: normalized_float_bits(self.left),
+                right: normalized_float_bits(self.right),
+                closed: self.closed,
+            },
+        }
+    }
+
+    /// pandas' ordering; incompatible temporal domains have no ordering.
+    #[must_use]
+    pub fn python_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        let order = match (&self.temporal, &other.temporal) {
+            (None, None) => self
+                .left
+                .partial_cmp(&other.left)?
+                .then(self.right.partial_cmp(&other.right)?),
+            (Some(left), Some(right)) if left.kind.compatible(&right.kind) => left
+                .left
+                .cmp(&right.left)
+                .then(left.right.cmp(&right.right)),
+            _ => return None,
+        };
+        Some(order.then_with(|| self.closed.order_key().cmp(&other.closed.order_key())))
+    }
 }
 
 /// Hashed as it compares: the endpoints (-0.0 as 0.0) and the closed side;
 /// the subtype is not part of the value.
 impl std::hash::Hash for Interval {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        Self::endpoint_key(self.left).to_bits().hash(state);
-        Self::endpoint_key(self.right).to_bits().hash(state);
-        self.closed.hash(state);
+        self.key().hash(state);
     }
 }
 
@@ -10213,12 +10334,22 @@ impl std::hash::Hash for Interval {
 /// the closed side.
 impl Ord for Interval {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        Self::endpoint_key(self.left)
-            .total_cmp(&Self::endpoint_key(other.left))
-            .then_with(|| {
-                Self::endpoint_key(self.right).total_cmp(&Self::endpoint_key(other.right))
-            })
-            .then_with(|| self.closed.cmp(&other.closed))
+        match (&self.temporal, &other.temporal) {
+            (None, None) => Self::endpoint_key(self.left)
+                .total_cmp(&Self::endpoint_key(other.left))
+                .then_with(|| {
+                    Self::endpoint_key(self.right).total_cmp(&Self::endpoint_key(other.right))
+                }),
+            (Some(left), Some(right)) => left
+                .kind
+                .rank()
+                .cmp(&right.kind.rank())
+                .then(left.left.cmp(&right.left))
+                .then(left.right.cmp(&right.right)),
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+        }
+        .then_with(|| self.closed.order_key().cmp(&other.closed.order_key()))
     }
 }
 
@@ -10238,14 +10369,88 @@ impl Interval {
             right,
             closed,
             subtype: IntervalSubtype::Float64,
+            temporal: None,
         }
+    }
+
+    /// Exact timestamp endpoints, in UTC nanoseconds for an aware zone.
+    pub fn datetime(
+        left: i64,
+        right: i64,
+        tz: Option<String>,
+        closed: IntervalClosed,
+    ) -> Result<Self, TypeError> {
+        let tz = tz.map(|tz| tz_canonical_name(&tz)).transpose()?;
+        Self::from_temporal(left, right, TemporalIntervalKind::Datetime { tz }, closed)
+    }
+
+    /// Exact duration endpoints in nanoseconds.
+    pub fn timedelta(left: i64, right: i64, closed: IntervalClosed) -> Result<Self, TypeError> {
+        Self::from_temporal(left, right, TemporalIntervalKind::Timedelta, closed)
+    }
+
+    fn from_temporal(
+        left: i64,
+        right: i64,
+        kind: TemporalIntervalKind,
+        closed: IntervalClosed,
+    ) -> Result<Self, TypeError> {
+        if left == i64::MIN || right == i64::MIN {
+            return Err(TypeError::InvalidInterval(
+                "NaT cannot be an interval endpoint".to_owned(),
+            ));
+        }
+        if left > right {
+            return Err(TypeError::InvalidInterval(
+                "left side of interval must be <= right side".to_owned(),
+            ));
+        }
+        Ok(Self {
+            left: left as f64,
+            right: right as f64,
+            closed,
+            subtype: IntervalSubtype::Float64,
+            temporal: Some(Box::new(TemporalInterval { left, right, kind })),
+        })
+    }
+
+    #[must_use]
+    pub fn subtype_name(&self) -> String {
+        self.temporal.as_ref().map_or_else(
+            || self.subtype.name().to_owned(),
+            |value| value.kind.subtype_name(),
+        )
+    }
+
+    #[must_use]
+    pub fn with_closed(&self, closed: IntervalClosed) -> Self {
+        Self {
+            closed,
+            ..self.clone()
+        }
+    }
+
+    /// Exact midpoint; widened subtraction avoids overflow at timestamp bounds.
+    #[must_use]
+    pub fn temporal_mid(&self) -> Option<i64> {
+        self.temporal.as_ref().map(|value| {
+            (i128::from(value.left) + (i128::from(value.right) - i128::from(value.left)) / 2) as i64
+        })
+    }
+
+    /// Exact nanosecond length, or None for numbers or an overflowing duration.
+    #[must_use]
+    pub fn temporal_length(&self) -> Option<i64> {
+        self.temporal
+            .as_ref()
+            .and_then(|value| value.right.checked_sub(value.left))
     }
 
     /// This interval with integer endpoints (pandas' `interval[int64]`)
     /// when both are whole numbers; unchanged otherwise.
     #[must_use]
     pub fn with_int_endpoints(self) -> Self {
-        if self.left.fract() == 0.0 && self.right.fract() == 0.0 {
+        if self.temporal.is_none() && self.left.fract() == 0.0 && self.right.fract() == 0.0 {
             Self {
                 subtype: IntervalSubtype::Int64,
                 ..self
@@ -10258,20 +10463,28 @@ impl Interval {
     /// `right - left` (pandas `.length`). Negative for reversed intervals.
     #[must_use]
     pub fn length(&self) -> f64 {
-        self.right - self.left
+        self.temporal
+            .as_ref()
+            .map_or(self.right - self.left, |value| {
+                (i128::from(value.right) - i128::from(value.left)) as f64
+            })
     }
 
     /// Midpoint `(left + right) / 2` (pandas `.mid`).
     #[must_use]
     pub fn mid(&self) -> f64 {
-        (self.left + self.right) / 2.0
+        self.temporal_mid()
+            .map_or((self.left + self.right) / 2.0, |value| value as f64)
     }
 
     /// Empty iff endpoints coincide AND at least one side is open.
     /// Pandas semantics: `pd.Interval(3, 3, 'right').is_empty → True`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.left == self.right && !matches!(self.closed, IntervalClosed::Both)
+        self.temporal
+            .as_ref()
+            .map_or(self.left == self.right, |value| value.left == value.right)
+            && !matches!(self.closed, IntervalClosed::Both)
     }
 
     /// Whether the interval is closed on the left side (`pd.Interval.closed_left`).
@@ -10304,7 +10517,7 @@ impl Interval {
     /// behavior (NaN doesn't compare equal to anything).
     #[must_use]
     pub fn contains(&self, value: f64) -> bool {
-        if value.is_nan() {
+        if self.temporal.is_some() || value.is_nan() {
             return false;
         }
         let left_ok = if self.closed.left_closed() {
@@ -10320,6 +10533,26 @@ impl Interval {
         left_ok && right_ok
     }
 
+    /// Exact temporal containment; incompatible domains never match.
+    #[must_use]
+    pub fn contains_temporal(&self, point: i64, kind: &TemporalIntervalKind) -> bool {
+        let Some(value) = &self.temporal else {
+            return false;
+        };
+        if point == i64::MIN || !value.kind.compatible(kind) {
+            return false;
+        }
+        (if self.closed.left_closed() {
+            point >= value.left
+        } else {
+            point > value.left
+        }) && (if self.closed.right_closed() {
+            point <= value.right
+        } else {
+            point < value.right
+        })
+    }
+
     /// Do `self` and `other` share any point?
     ///
     /// Matches `pd.Interval.overlaps(other)`. Two intervals overlap iff the
@@ -10328,6 +10561,25 @@ impl Interval {
     /// they touch exactly.
     #[must_use]
     pub fn overlaps(&self, other: &Self) -> bool {
+        match (&self.temporal, &other.temporal) {
+            (Some(left), Some(right)) => {
+                if !left.kind.compatible(&right.kind)
+                    || left.left > right.right
+                    || right.left > left.right
+                {
+                    return false;
+                }
+                if left.right == right.left {
+                    return self.closed.right_closed() && other.closed.left_closed();
+                }
+                if right.right == left.left {
+                    return other.closed.right_closed() && self.closed.left_closed();
+                }
+                return true;
+            }
+            (None, None) => {}
+            _ => return false,
+        }
         if self.left > other.right || other.left > self.right {
             return false;
         }
@@ -10420,6 +10672,23 @@ impl std::fmt::Display for Interval {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let left_bracket = if self.closed.left_closed() { '[' } else { '(' };
         let right_bracket = if self.closed.right_closed() { ']' } else { ')' };
+        if let Some(value) = &self.temporal {
+            let endpoint = |nanos| match &value.kind {
+                TemporalIntervalKind::Timedelta => Timedelta::format(nanos),
+                TemporalIntervalKind::Datetime { tz } => Timestamp {
+                    nanos,
+                    tz: tz.clone(),
+                }
+                .isoformat()
+                .replacen('T', " ", 1),
+            };
+            return write!(
+                f,
+                "{left_bracket}{}, {}{right_bracket}",
+                endpoint(value.left),
+                endpoint(value.right)
+            );
+        }
         // The int64 subtype prints its endpoints as integers ('(0, 3]').
         #[allow(clippy::cast_possible_truncation)] // whole numbers, checked
         let endpoint = |value: f64| match self.subtype {

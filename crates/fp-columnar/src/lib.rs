@@ -1965,7 +1965,7 @@ impl ColumnData {
                 let data: Vec<Interval> = values
                     .iter()
                     .map(|v| match v {
-                        Scalar::Interval(interval) => *interval,
+                        Scalar::Interval(interval) => interval.clone(),
                         _ => Interval::new(0.0, 0.0, IntervalClosed::Right),
                     })
                     .collect();
@@ -2062,7 +2062,7 @@ impl ColumnData {
                     if !validity.get(i) {
                         Scalar::missing_for_dtype(dtype.clone())
                     } else {
-                        Scalar::Interval(*v)
+                        Scalar::Interval(v.clone())
                     }
                 })
                 .collect(),
@@ -2177,9 +2177,16 @@ fn scalar_compare(left: &Scalar, right: &Scalar, op: ComparisonOp) -> Result<boo
     // (left, right, closed) - equal whatever their subtype - and an Interval
     // is never equal to another kind of value (ordering one raises).
     if let (Scalar::Interval(a), Scalar::Interval(b)) = (left, right) {
-        let key = |iv: &Interval| (iv.left, iv.right, iv.closed.to_string());
-        let ordering = key(a).partial_cmp(&key(b));
-        return Ok(ordering.is_some_and(|ordering| op_holds(ordering, op)));
+        return match op {
+            ComparisonOp::Eq => Ok(a == b),
+            ComparisonOp::Ne => Ok(a != b),
+            _ => a.python_cmp(b).map(|ordering| op_holds(ordering, op)).ok_or_else(|| {
+                ColumnError::Type(TypeError::NonNumericValue {
+                    value: format!("cannot compare {} with {}", a.subtype_name(), b.subtype_name()),
+                    dtype: DType::Interval,
+                })
+            }),
+        };
     }
     if matches!(left, Scalar::Interval(_)) || matches!(right, Scalar::Interval(_)) {
         return match op {
@@ -13650,17 +13657,8 @@ fn utf8_msd_sort_range(
     }
 }
 
-fn normalized_float_bits(value: f64) -> u64 {
-    let normalized = if value == 0.0 { 0.0 } else { value };
-    normalized.to_bits()
-}
-
-fn interval_key(interval: &Interval) -> (u64, u64, IntervalClosed) {
-    (
-        normalized_float_bits(interval.left),
-        normalized_float_bits(interval.right),
-        interval.closed,
-    )
+fn interval_key(interval: &Interval) -> fp_types::IntervalKey {
+    interval.key()
 }
 
 /// Hashable membership key for a non-missing scalar — the same equivalence
@@ -13680,7 +13678,7 @@ enum SetMemberKey<'a> {
     Timedelta64(i64),
     Datetime64(i64),
     Period(i64, PeriodFreq),
-    Interval(u64, u64, IntervalClosed),
+    Interval(fp_types::IntervalKey),
     /// An object cell (a list, a host value), keyed by its repr.
     Object(String),
 }
@@ -13697,10 +13695,7 @@ fn set_member_key(v: &Scalar) -> Option<SetMemberKey<'_>> {
         Scalar::Timedelta64(v) => SetMemberKey::Timedelta64(*v),
         Scalar::Datetime64(v) => SetMemberKey::Datetime64(*v),
         Scalar::Period(p) => SetMemberKey::Period(p.ordinal, p.freq),
-        Scalar::Interval(v) => {
-            let (left, right, closed) = interval_key(v);
-            SetMemberKey::Interval(left, right, closed)
-        }
+        Scalar::Interval(v) => SetMemberKey::Interval(interval_key(v)),
         Scalar::Object(object) => SetMemberKey::Object(object.repr()),
         Scalar::Null(_) => return None,
     })
@@ -13718,7 +13713,7 @@ enum ObjectDistinctKey<'a> {
     Timedelta64(i64),
     Datetime64(i64),
     Period(i64, PeriodFreq),
-    Interval(u64, u64, IntervalClosed),
+    Interval(fp_types::IntervalKey),
     Object(&'a fp_types::ObjectValue),
 }
 
@@ -13748,10 +13743,7 @@ fn object_distinct_key(value: &Scalar) -> ObjectDistinctKey<'_> {
         Scalar::Timedelta64(value) => ObjectDistinctKey::Timedelta64(*value),
         Scalar::Datetime64(value) => ObjectDistinctKey::Datetime64(*value),
         Scalar::Period(value) => ObjectDistinctKey::Period(value.ordinal, value.freq),
-        Scalar::Interval(value) => {
-            let (left, right, closed) = interval_key(value);
-            ObjectDistinctKey::Interval(left, right, closed)
-        }
+        Scalar::Interval(value) => ObjectDistinctKey::Interval(interval_key(value)),
         Scalar::Object(value) => ObjectDistinctKey::Object(value),
         Scalar::Null(kind) => ObjectDistinctKey::Missing(*kind),
     }
@@ -17846,6 +17838,26 @@ impl Column {
     fn plain_or_masked_i64_slice(&self) -> Option<(&[i64], &ValidityMask)> {
         self.as_i64_slice_with_validity()
             .or_else(|| self.as_masked_i64_slice())
+    }
+
+    /// The boolean data under either bool dtype. Extension-array arithmetic
+    /// must read the mask separately: a numeric scalar NaN is a value, not
+    /// a request to mask every row of a nullable boolean column.
+    fn plain_or_masked_bool_slice(&self) -> Option<(&[bool], &ValidityMask)> {
+        if !matches!(self.dtype, DType::Bool | DType::BoolNullable)
+            || self.categorical.is_some()
+        {
+            return None;
+        }
+        let data: &[bool] = match &self.values {
+            ScalarValues::LazyAllValidBool { data, .. } => data.as_ref(),
+            ScalarValues::LazyNullableBool { data, .. } => data.as_slice(),
+            _ => match &self.data {
+                Some(ColumnData::Bool(data)) => data.as_ref(),
+                _ => return None,
+            },
+        };
+        (data.len() == self.validity.len()).then_some((data, &self.validity))
     }
 
     /// Raw packed `&[bool]` backing + validity of a NULLABLE Bool column
@@ -22975,6 +22987,11 @@ impl Column {
         {
             let (data, _) = self.as_masked_i64_slice()?;
             std::borrow::Cow::Owned(data.iter().map(|&value| value as f64).collect())
+        } else if self.dtype == DType::BoolNullable && matches!(scalar, Scalar::Float64(_)) {
+            let (data, _) = self.plain_or_masked_bool_slice()?;
+            std::borrow::Cow::Owned(
+                data.iter().map(|&value| f64::from(u8::from(value))).collect(),
+            )
         } else {
             return None;
         };
@@ -25635,6 +25652,22 @@ impl Column {
                 validity.clone(),
             )
             .with_dtype(DType::BoolNullable));
+        }
+        if self.dtype == DType::BoolNullable
+            && let Some((data, validity)) = self.plain_or_masked_bool_slice()
+            && let Ok(value) = scalar.to_f64()
+        {
+            let values = data.iter().map(|&flag| f64::from(u8::from(flag)));
+            let compared = match op {
+                ComparisonOp::Gt => values.map(|flag| flag > value).collect(),
+                ComparisonOp::Lt => values.map(|flag| flag < value).collect(),
+                ComparisonOp::Eq => values.map(|flag| flag == value).collect(),
+                ComparisonOp::Ne => values.map(|flag| flag != value).collect(),
+                ComparisonOp::Ge => values.map(|flag| flag >= value).collect(),
+                ComparisonOp::Le => values.map(|flag| flag <= value).collect(),
+            };
+            return Ok(Self::from_bool_values_with_validity(compared, validity.clone())
+                .with_dtype(DType::BoolNullable));
         }
         // A NaN-exact float column's missing rows are its NaN rows, and an
         // IEEE comparison of a NaN is pandas' answer for a missing row -
@@ -29833,7 +29866,7 @@ impl Column {
             Timedelta64(i64),
             Datetime64(i64),
             Period(i64),
-            Interval(u64, u64, IntervalClosed),
+            Interval(fp_types::IntervalKey),
             Object(String),
         }
         let mut seen: FxHashSet<Key<'_>> = FxHashSet::default();
@@ -29852,10 +29885,7 @@ impl Column {
                 Scalar::Timedelta64(v) => Key::Timedelta64(*v),
                 Scalar::Datetime64(v) => Key::Datetime64(*v),
                 Scalar::Period(p) => Key::Period(p.ordinal),
-                Scalar::Interval(v) => {
-                    let (left, right, closed) = interval_key(v);
-                    Key::Interval(left, right, closed)
-                }
+                Scalar::Interval(v) => Key::Interval(interval_key(v)),
                 Scalar::Object(object) => Key::Object(object.repr()),
                 Scalar::Null(_) => continue,
             };
@@ -30955,7 +30985,7 @@ impl Column {
             Timedelta64(i64),
             Datetime64(i64),
             Period(i64),
-            Interval(u64, u64, IntervalClosed),
+            Interval(fp_types::IntervalKey),
             Object(String),
         }
         fn key_of(v: &Scalar) -> Option<Key<'_>> {
@@ -30973,10 +31003,7 @@ impl Column {
                 Scalar::Timedelta64(v) => Key::Timedelta64(*v),
                 Scalar::Datetime64(v) => Key::Datetime64(*v),
                 Scalar::Period(p) => Key::Period(p.ordinal),
-                Scalar::Interval(v) => {
-                    let (left, right, closed) = interval_key(v);
-                    Key::Interval(left, right, closed)
-                }
+                Scalar::Interval(v) => Key::Interval(interval_key(v)),
                 Scalar::Object(object) => Key::Object(object.repr()),
                 Scalar::Null(_) => return None,
             })
@@ -34654,7 +34681,7 @@ impl Column {
             Timedelta64(i64),
             Datetime64(i64),
             Period(i64),
-            Interval(u64, u64, IntervalClosed),
+            Interval(fp_types::IntervalKey),
             Object(String),
         }
         fn key_of(v: &Scalar) -> Key<'_> {
@@ -34672,10 +34699,7 @@ impl Column {
                 Scalar::Timedelta64(v) => Key::Timedelta64(*v),
                 Scalar::Datetime64(v) => Key::Datetime64(*v),
                 Scalar::Period(p) => Key::Period(p.ordinal),
-                Scalar::Interval(v) => {
-                    let (left, right, closed) = interval_key(v);
-                    Key::Interval(left, right, closed)
-                }
+                Scalar::Interval(v) => Key::Interval(interval_key(v)),
                 Scalar::Object(object) => Key::Object(object.repr()),
                 Scalar::Null(_) => Key::Null,
             }
@@ -35132,7 +35156,7 @@ impl Column {
             Timedelta64(i64),
             Datetime64(i64),
             Period(i64),
-            Interval(u64, u64, IntervalClosed),
+            Interval(fp_types::IntervalKey),
             /// An object cell, keyed by its repr.
             Object(String),
         }
@@ -35172,8 +35196,7 @@ impl Column {
                     }
                 }
                 Scalar::Interval(interval) => {
-                    let (left, right, closed) = interval_key(interval);
-                    Some(LocalKey::Interval(left, right, closed))
+                    Some(LocalKey::Interval(interval_key(interval)))
                 }
                 Scalar::Object(object) => Some(LocalKey::Object(object.repr())),
             }
@@ -39426,7 +39449,7 @@ impl Column {
             Timedelta64(i64),
             Datetime64(i64),
             Period(i64),
-            Interval(u64, u64, IntervalClosed),
+            Interval(fp_types::IntervalKey),
             Object(String),
         }
         fn key_of(v: &Scalar) -> Option<Key<'_>> {
@@ -39444,10 +39467,7 @@ impl Column {
                 Scalar::Timedelta64(v) => Key::Timedelta64(*v),
                 Scalar::Datetime64(v) => Key::Datetime64(*v),
                 Scalar::Period(p) => Key::Period(p.ordinal),
-                Scalar::Interval(v) => {
-                    let (left, right, closed) = interval_key(v);
-                    Key::Interval(left, right, closed)
-                }
+                Scalar::Interval(v) => Key::Interval(interval_key(v)),
                 Scalar::Object(object) => Key::Object(object.repr()),
                 Scalar::Null(_) => return None,
             })
@@ -39846,7 +39866,7 @@ impl Column {
             Timedelta64(i64),
             Datetime64(i64),
             Period(i64),
-            Interval(u64, u64, IntervalClosed),
+            Interval(fp_types::IntervalKey),
             Object(String),
         }
 
@@ -39867,10 +39887,7 @@ impl Column {
                 Scalar::Timedelta64(v) => Key::Timedelta64(*v),
                 Scalar::Datetime64(v) => Key::Datetime64(*v),
                 Scalar::Period(p) => Key::Period(p.ordinal),
-                Scalar::Interval(v) => {
-                    let (left, right, closed) = interval_key(v);
-                    Key::Interval(left, right, closed)
-                }
+                Scalar::Interval(v) => Key::Interval(interval_key(v)),
                 Scalar::Object(object) => Key::Object(object.repr()),
                 Scalar::Null(_) => continue,
             };
@@ -45513,19 +45530,19 @@ mod tests {
         let first = Interval::new(0.0, 1.0, IntervalClosed::Right);
         let second = Interval::new(1.0, 2.0, IntervalClosed::Right);
         let values = vec![
-            Scalar::Interval(first),
+            Scalar::Interval(first.clone()),
             Scalar::Null(NullKind::Null),
-            Scalar::Interval(second),
-            Scalar::Interval(first),
+            Scalar::Interval(second.clone()),
+            Scalar::Interval(first.clone()),
         ];
         let validity = ValidityMask::from_values(&values);
         let data = super::ColumnData::from_scalars(&values, DType::Interval);
         assert_eq!(data.len(), 4);
         let back = data.to_scalars(DType::Interval, &validity);
-        assert_eq!(back[0], Scalar::Interval(first));
+        assert_eq!(back[0], Scalar::Interval(first.clone()));
         assert!(back[1].is_missing());
-        assert_eq!(back[2], Scalar::Interval(second));
-        assert_eq!(back[3], Scalar::Interval(first));
+        assert_eq!(back[2], Scalar::Interval(second.clone()));
+        assert_eq!(back[3], Scalar::Interval(first.clone()));
 
         let column = Column::new(DType::Interval, values).expect("interval column");
         assert_eq!(column.dtype(), DType::Interval);
@@ -45613,7 +45630,7 @@ mod tests {
     fn category_codes_column_reads_as_its_categories_fvsao54() {
         let first = Interval::new(0.0, 1.0, IntervalClosed::Right);
         let second = Interval::new(1.0, 2.0, IntervalClosed::Right);
-        let categories = vec![Scalar::Interval(first), Scalar::Interval(second)];
+        let categories = vec![Scalar::Interval(first.clone()), Scalar::Interval(second.clone())];
         // Code 7 is past the categories: missing, as -1 is.
         let column =
             Column::from_category_codes(DType::Interval, vec![1, -1, 0, 7, 1], categories.clone());
@@ -45627,7 +45644,7 @@ mod tests {
         let eager = Column::new(
             DType::Interval,
             vec![
-                Scalar::Interval(second),
+                Scalar::Interval(second.clone()),
                 Scalar::Null(NullKind::NaN),
                 Scalar::Interval(first),
                 Scalar::Null(NullKind::NaN),
@@ -80320,6 +80337,94 @@ mod nullable_float_present_nan_6f379 {
         assert_eq!(promoted.dtype(), DType::Float64Nullable);
         assert_validity(&promoted, &[true, false]);
         assert_nan(&promoted.values()[0]);
+    }
+
+    #[test]
+    fn nullable_boolean_numeric_scalars_keep_mask_and_power_identities() {
+        let source = Column::new(
+            DType::BoolNullable,
+            vec![Scalar::Bool(true), Scalar::Null(NullKind::Null), Scalar::Bool(false)],
+        )
+        .unwrap();
+        let operations = [
+            ArithmeticOp::Add,
+            ArithmeticOp::Sub,
+            ArithmeticOp::Mul,
+            ArithmeticOp::Div,
+            ArithmeticOp::FloorDiv,
+            ArithmeticOp::Mod,
+            ArithmeticOp::Pow,
+        ];
+        for scalar_left in [false, true] {
+            for op in operations {
+                let out = source
+                    .binary_scalar(&Scalar::Float64(f64::NAN), op, scalar_left)
+                    .expect("boolean arithmetic with a float has a typed result");
+                assert_eq!(out.dtype(), DType::Float64Nullable);
+                assert_validity(&out, &[true, false, true]);
+                assert_eq!(out.count(), 2);
+                for row in [0, 2] {
+                    let identity = matches!(op, ArithmeticOp::Pow)
+                        && row == if scalar_left { 2 } else { 0 };
+                    if identity {
+                        assert_eq!(out.values()[row], Scalar::Float64(1.0));
+                    } else {
+                        assert_nan(&out.values()[row]);
+                    }
+                }
+                assert_eq!(out.values()[1], Scalar::Null(NullKind::Null));
+            }
+        }
+        let squared = source
+            .binary_scalar(&Scalar::Float64(2.0), ArithmeticOp::Pow, false)
+            .unwrap();
+        assert_eq!(squared.values()[0], Scalar::Float64(1.0));
+        assert_eq!(squared.values()[2], Scalar::Float64(0.0));
+        assert_validity(&squared, &[true, false, true]);
+        let zeroth = source
+            .binary_scalar(&Scalar::Float64(0.0), ArithmeticOp::Pow, false)
+            .unwrap();
+        assert_eq!(zeroth.values(), vec![Scalar::Float64(1.0); 3]);
+        assert_validity(&zeroth, &[true, true, true]);
+
+        for len in [0, 2] {
+            let missing = Column::new(
+                DType::BoolNullable,
+                vec![Scalar::Null(NullKind::Null); len],
+            )
+            .unwrap();
+            let out = missing
+                .binary_scalar(&Scalar::Float64(f64::NAN), ArithmeticOp::Add, false)
+                .unwrap();
+            assert_eq!(out.dtype(), DType::Float64Nullable);
+            assert_eq!(out.len(), len);
+            assert_eq!(out.count(), 0);
+        }
+    }
+
+    #[test]
+    fn nullable_boolean_compares_nan_without_masking_present_rows() {
+        let source = Column::new(
+            DType::BoolNullable,
+            vec![Scalar::Bool(true), Scalar::Null(NullKind::Null), Scalar::Bool(false)],
+        )
+        .unwrap();
+        for op in [
+            ComparisonOp::Eq,
+            ComparisonOp::Ne,
+            ComparisonOp::Lt,
+            ComparisonOp::Le,
+            ComparisonOp::Gt,
+            ComparisonOp::Ge,
+        ] {
+            let compared = source.compare_scalar(&Scalar::Float64(f64::NAN), op).unwrap();
+            assert_eq!(compared.dtype(), DType::BoolNullable);
+            assert_validity(&compared, &[true, false, true]);
+            assert_eq!(compared.values()[0], Scalar::Bool(op == ComparisonOp::Ne));
+            assert_eq!(compared.values()[2], Scalar::Bool(op == ComparisonOp::Ne));
+            let missing = source.compare_scalar(&Scalar::Null(NullKind::Null), op).unwrap();
+            assert_validity(&missing, &[false, false, false]);
+        }
     }
 
     #[test]

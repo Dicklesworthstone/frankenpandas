@@ -69,9 +69,7 @@ use fp_columnar::{Column, ColumnError};
 use fp_frame::{FrameError, Series};
 use fp_index::{Index, IndexError, IndexLabel, align_union, validate_alignment_plan};
 use fp_runtime::{EvidenceLedger, RuntimePolicy};
-use fp_types::{
-    DType, IntervalClosed, KahanSum, NullKind, PeriodFreq, Scalar, Timedelta, Timestamp, WelfordVar,
-};
+use fp_types::{DType, KahanSum, NullKind, PeriodFreq, Scalar, Timedelta, Timestamp, WelfordVar};
 // Group accumulation maps key on GroupKeyRef and read group ORDER from a
 // separate `ordering` Vec (first-seen order), never from map iteration. So the
 // hasher is observationally invisible: swapping SipHash -> FxHash changes only
@@ -626,7 +624,7 @@ enum GroupKeyRef<'a> {
     Timedelta64(i64),
     Datetime64(i64),
     Period(i64),
-    Interval(u64, u64, fp_types::IntervalClosed),
+    Interval(fp_types::IntervalKey),
     Object(&'a fp_types::ObjectValue),
 }
 
@@ -646,11 +644,7 @@ impl std::hash::Hash for GroupKeyRef<'_> {
             Self::FloatBits(bits) => fp_types::spread_float_bits(*bits).hash(state),
             Self::Utf8(text) => text.hash(state),
             Self::Null(kind) => kind.hash(state),
-            Self::Interval(left, right, closed) => {
-                fp_types::spread_float_bits(*left).hash(state);
-                fp_types::spread_float_bits(*right).hash(state);
-                closed.hash(state);
-            }
+            Self::Interval(key) => key.hash(state),
             Self::Object(object) => object.hash(state),
         }
     }
@@ -695,9 +689,7 @@ impl<'a> GroupKeyRef<'a> {
                     Self::Period(v.ordinal)
                 }
             }
-            Scalar::Interval(iv) => {
-                Self::Interval(iv.left.to_bits(), iv.right.to_bits(), iv.closed)
-            }
+            Scalar::Interval(iv) => Self::Interval(iv.key()),
             Scalar::Object(object) => Self::Object(object),
         }
     }
@@ -2038,7 +2030,7 @@ fn scalar_group_label(label: &Scalar) -> IndexLabel {
         Scalar::Timedelta64(v) => IndexLabel::Timedelta64(*v),
         Scalar::Datetime64(v) => IndexLabel::Datetime64(*v),
         Scalar::Period(v) => IndexLabel::Period(*v),
-        Scalar::Interval(iv) => IndexLabel::Interval(*iv),
+        Scalar::Interval(iv) => IndexLabel::Interval(iv.clone()),
         Scalar::Object(object) => IndexLabel::Object(object.clone()),
     }
 }
@@ -2139,7 +2131,7 @@ enum NuniqueValueKey<'a> {
     Timedelta64(i64),
     Datetime64(i64),
     Period(i64, PeriodFreq),
-    Interval(u64, u64, IntervalClosed),
+    Interval(fp_types::IntervalKey),
     Object(&'a fp_types::ObjectValue),
 }
 
@@ -2160,11 +2152,7 @@ fn nunique_value_key(value: &Scalar) -> Option<NuniqueValueKey<'_>> {
         Scalar::Timedelta64(v) => NuniqueValueKey::Timedelta64(*v),
         Scalar::Datetime64(v) => NuniqueValueKey::Datetime64(*v),
         Scalar::Period(v) => NuniqueValueKey::Period(v.ordinal, v.freq),
-        Scalar::Interval(v) => NuniqueValueKey::Interval(
-            fp_types::spread_float_bits(if v.left == 0.0 { 0.0 } else { v.left }.to_bits()),
-            fp_types::spread_float_bits(if v.right == 0.0 { 0.0 } else { v.right }.to_bits()),
-            v.closed,
-        ),
+        Scalar::Interval(v) => NuniqueValueKey::Interval(v.key()),
         Scalar::Object(object) => NuniqueValueKey::Object(object),
         Scalar::Null(_) => return None,
     })
@@ -3126,7 +3114,12 @@ fn scalar_to_hash_bits(value: &Scalar) -> u64 {
         Scalar::Timedelta64(v) => *v as u64,
         Scalar::Datetime64(v) => *v as u64,
         Scalar::Period(v) => v.ordinal as u64,
-        Scalar::Interval(iv) => iv.left.to_bits() ^ iv.right.to_bits(),
+        Scalar::Interval(iv) => {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = rustc_hash::FxHasher::default();
+            iv.hash(&mut hasher);
+            hasher.finish()
+        }
         Scalar::Object(object) => {
             use std::hash::{Hash, Hasher};
             let mut hasher = rustc_hash::FxHasher::default();

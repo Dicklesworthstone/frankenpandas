@@ -568,8 +568,11 @@ pub use fp_types::{
 pub use fp_types::{
     Interval,
     IntervalClosed,
+    IntervalKey,
     Period,
     PeriodFreq,
+    TemporalInterval,
+    TemporalIntervalKind,
     Timedelta,
     TimedeltaComponents,
     TimedeltaError,

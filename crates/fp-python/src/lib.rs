@@ -353,11 +353,15 @@ fn column_pandas_dtype_name(column: &Column) -> String {
 /// 'interval' (br-frankenpandas-q69jo).
 fn column_interval_dtype(column: &Column) -> PyIntervalDtype {
     let mut closed = None;
+    let mut temporal_subtype = None;
     let mut all_int = true;
     for value in column.values() {
         match value {
             Scalar::Interval(interval) => {
                 closed.get_or_insert(interval.closed);
+                if interval.temporal.is_some() {
+                    temporal_subtype.get_or_insert_with(|| interval.subtype_name());
+                }
                 all_int &= interval.subtype == fp_types::IntervalSubtype::Int64;
             }
             _ => all_int = false,
@@ -369,7 +373,7 @@ fn column_interval_dtype(column: &Column) -> PyIntervalDtype {
         "float64"
     };
     PyIntervalDtype {
-        subtype: Some(subtype.to_owned()),
+        subtype: Some(temporal_subtype.unwrap_or_else(|| subtype.to_owned())),
         closed: Some(
             closed
                 .unwrap_or(fp_types::IntervalClosed::Right)
@@ -1068,6 +1072,9 @@ fn categories_dtype_name(categories: &[Scalar]) -> String {
     if let Some(Scalar::Interval(first)) = categories.first()
         && all(|category| matches!(category, Scalar::Interval(_)))
     {
+        if first.temporal.is_some() {
+            return format!("interval[{}, {}]", first.subtype_name(), first.closed);
+        }
         let int = all(|category| {
             matches!(category, Scalar::Interval(interval)
                 if interval.subtype == fp_types::IntervalSubtype::Int64)
@@ -1192,6 +1199,10 @@ fn categories_index(py: Python<'_>, categories: &[Scalar]) -> PyResult<Py<PyAny>
             intervals,
             name: None,
             subtype: None,
+            closed: match &categories[0] {
+                Scalar::Interval(interval) => closed_side(interval.closed),
+                _ => "right",
+            },
         }
         .into_py_any(py);
     }
@@ -1366,11 +1377,9 @@ fn materialized_values(column: &Column) -> std::borrow::Cow<'_, [Scalar]> {
             values
                 .iter()
                 .map(|value| match value {
-                    Scalar::Interval(interval) => Scalar::Interval(fp_types::Interval::new(
-                        interval.left,
-                        interval.right,
-                        interval.closed,
-                    )),
+                    Scalar::Interval(interval) if interval.temporal.is_none() => Scalar::Interval(
+                        fp_types::Interval::new(interval.left, interval.right, interval.closed),
+                    ),
                     other => other.clone(),
                 })
                 .collect(),
@@ -7825,6 +7834,21 @@ fn is_pandas_nat(obj: &Bound<'_, PyAny>) -> bool {
         })
 }
 
+/// Native and pandas NA scalars share extension-array missing semantics.
+/// Recognize pandas by its class without importing the incumbent library.
+fn is_na_scalar(obj: &Bound<'_, PyAny>) -> bool {
+    if obj.is_instance_of::<PyNAType>() {
+        return true;
+    }
+    let kind = obj.get_type();
+    kind.name().is_ok_and(|name| name == "NAType")
+        && kind.module().is_ok_and(|module| {
+            module
+                .to_str()
+                .is_ok_and(|module| module.starts_with("pandas."))
+        })
+}
+
 fn py_to_scalar(_py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Scalar> {
     // The everyday cells by exact type first, as the checks below read them:
     // a float or a str reached its extraction through a dozen failed ones,
@@ -7863,7 +7887,7 @@ fn py_to_scalar(_py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Scalar> {
     if obj.is_none() {
         return Ok(Scalar::Null(fp_types::NullKind::Null));
     }
-    if obj.is_instance_of::<PyNAType>() {
+    if is_na_scalar(obj) {
         return Ok(Scalar::Null(fp_types::NullKind::Null));
     }
     if obj.is_instance_of::<PyNaTType>() || is_pandas_nat(obj) {
@@ -13736,6 +13760,7 @@ fn flat_index_to_py(py: Python<'_>, index: &Index) -> PyResult<Py<PyAny>> {
                     intervals,
                     name: index.name().map(ToString::to_string),
                     subtype: None,
+                    closed,
                 },
             )?
             .into_any());
@@ -14161,7 +14186,7 @@ fn index_label_to_scalar(label: &IndexLabel) -> Scalar {
         IndexLabel::Bool(b) => Scalar::Bool(*b),
         IndexLabel::Object(object) => Scalar::Object(object.clone()),
         IndexLabel::Period(period) => Scalar::Period(*period),
-        IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+        IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
         IndexLabel::Null(k) => Scalar::Null(*k),
     }
 }
@@ -22777,7 +22802,7 @@ impl PyMultiIndex {
                         Scalar::Datetime64(d) => IndexLabel::Datetime64(*d),
                         Scalar::Timedelta64(t) => IndexLabel::Timedelta64(*t),
                         Scalar::Period(p) => IndexLabel::Int64(p.ordinal),
-                        Scalar::Interval(inv) => IndexLabel::Interval(*inv),
+                        Scalar::Interval(inv) => IndexLabel::Interval(inv.clone()),
                         Scalar::Object(object) => IndexLabel::Object(object.clone()),
                         Scalar::Null(k) => IndexLabel::Null(*k),
                     })
@@ -31266,9 +31291,9 @@ fn operand_zone(operand: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 }
 
 /// The number a plain Python int / float `other` is to an op over `like`'s
-/// Float64 or Int64 values, as [`series_operand`] broadcasts it (an int
-/// against floats is that float); None for any other operand or column - a
-/// numpy scalar, a bool, an int past i64, a float against narrow ints.
+/// numeric values. Nullable numbers keep a scalar NaN distinct from NA;
+/// broadcasting it through [`series_operand`] would lose that distinction.
+/// None for operands whose dtype rules need the existing broadcast path.
 fn plain_number_operand(like: &Series, other: &Bound<'_, PyAny>) -> Option<Scalar> {
     if let Some(sparse) = like.column().sparse()
         && matches!(
@@ -31282,22 +31307,27 @@ fn plain_number_operand(like: &Series, other: &Bound<'_, PyAny>) -> Option<Scala
         };
     }
     let dtype = like.column().dtype();
-    // A masked Int64 column (no narrower width) by an int or a float: the
-    // column's masked kernels answer it, a missing row NA (the broadcast and
-    // a Scalar a row: si + 1 0.01x pandas; br-frankenpandas-aykex).
+    // Integer scalars for narrow masked integers still use the broadcast
+    // path's width and overflow rules. A float promotes every integer width
+    // to Float64 and must reach the scalar kernel, including for power's
+    // square, square-root and reciprocal loops (br-frankenpandas-hi8dj).
     if dtype == DType::Int64Nullable {
-        if like.column().width().is_some() {
-            return None;
-        }
-        if other.is_exact_instance_of::<pyo3::types::PyInt>() {
-            return other.extract::<i64>().ok().map(Scalar::Int64);
-        }
         if other.is_exact_instance_of::<pyo3::types::PyFloat>() {
             return other.extract::<f64>().ok().map(Scalar::Float64);
         }
+        if like.column().width().is_none() && other.is_exact_instance_of::<pyo3::types::PyInt>() {
+            return other.extract::<i64>().ok().map(Scalar::Int64);
+        }
         return None;
     }
-    let float_values = dtype == DType::Float64;
+    // Boolean extension arrays with float scalars produce nullable floats.
+    // Keep integer/bool operands on their dtype-specific arithmetic paths.
+    if dtype == DType::BoolNullable {
+        return other
+            .is_exact_instance_of::<pyo3::types::PyFloat>()
+            .then(|| other.extract::<f64>().ok().map(Scalar::Float64))?;
+    }
+    let float_values = matches!(dtype, DType::Float64 | DType::Float64Nullable);
     if !float_values && dtype != DType::Int64 {
         return None;
     }
@@ -31309,8 +31339,8 @@ fn plain_number_operand(like: &Series, other: &Bound<'_, PyAny>) -> Option<Scala
     }
     // A float against plain int64 values is that float: the kernels read the
     // ints as f64 against it, as numpy does (k * 1.5 broadcast it;
-    // br-frankenpandas-uf0mw). A narrower int keeps the broadcast.
-    if other.is_exact_instance_of::<pyo3::types::PyFloat>() && like.column().width().is_none() {
+    // br-frankenpandas-uf0mw), including narrower integer widths.
+    if other.is_exact_instance_of::<pyo3::types::PyFloat>() {
         return other.extract::<f64>().ok().map(Scalar::Float64);
     }
     if other.is_exact_instance_of::<pyo3::types::PyInt>() {
@@ -31404,16 +31434,48 @@ fn weak_float32(like: &Series, other: &Bound<'_, PyAny>, scalar: Scalar) -> Scal
     }
 }
 
-/// `like <op> other` (`other <op> like` when `scalar_left`) for a plain
-/// number `other` (see [`plain_number_operand`]) through the typed scalar
-/// kernel: the Series the broadcast operand gives, without building that
-/// 8 MB operand (br-frankenpandas-pnxo5). None when the kernel declines.
+/// `like <op> other` (`other <op> like` when `scalar_left`) for a supported
+/// numeric or NA scalar. Nullable boolean scalar NA has dtype and refusal
+/// rules that broadcasting a Null column cannot express. Numeric scalars
+/// use the typed kernel without building a broadcast operand (pnxo5).
+/// None when the operand needs the ordinary Series arithmetic path.
 fn scalar_arith(
     like: &Series,
     other: &Bound<'_, PyAny>,
     op: ArithmeticOp,
     scalar_left: bool,
-) -> Option<Series> {
+) -> Option<PyResult<Series>> {
+    if like.dtype() == DType::BoolNullable && is_na_scalar(other) {
+        let dtype = match op {
+            ArithmeticOp::Add | ArithmeticOp::Sub | ArithmeticOp::Mul => DType::BoolNullable,
+            ArithmeticOp::Mod => DType::Int64Nullable,
+            ArithmeticOp::Div | ArithmeticOp::FloorDiv | ArithmeticOp::Pow => {
+                let name = match op {
+                    ArithmeticOp::Div => "truediv",
+                    ArithmeticOp::FloorDiv => "floordiv",
+                    _ => "pow",
+                };
+                let reflected = if scalar_left { "r" } else { "" };
+                return Some(Err(
+                    PyErr::new::<pyo3::exceptions::PyNotImplementedError, _>(format!(
+                        "operator '{reflected}{name}' not implemented for bool dtypes"
+                    )),
+                ));
+            }
+        };
+        return Some((|| {
+            let column = Column::new(dtype, vec![Scalar::Null(NullKind::Null); like.len()])
+                .map_err(column_error_to_py)?;
+            let column = if op == ArithmeticOp::Mod {
+                column
+                    .cast_to_width(NumericWidth::Int8, true)
+                    .map_err(column_error_to_py)?
+            } else {
+                column
+            };
+            Series::new(like.name(), like.index().clone(), column).map_err(frame_error_to_py)
+        })());
+    }
     let scalar = plain_number_operand(like, other)?;
     if op == ArithmeticOp::Pow
         && like.dtype() == DType::Float64
@@ -31464,11 +31526,13 @@ fn scalar_arith(
                 .ok()?
                 .cast_to_width(NumericWidth::Float32, false)
                 .ok()?;
-            return Series::new(like.name(), like.index().clone(), col).ok();
+            return Some(
+                Series::new(like.name(), like.index().clone(), col).map_err(frame_error_to_py),
+            );
         }
     }
     let column = like.column().binary_scalar(&scalar, op, scalar_left)?;
-    Series::new(like.name(), like.index().clone(), column).ok()
+    Some(Series::new(like.name(), like.index().clone(), column).map_err(frame_error_to_py))
 }
 
 /// `like <op> other` for a plain number `other` against unwidened Float64
@@ -37768,7 +37832,7 @@ impl PySeries {
             return Ok(PySeries { inner });
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Add, false) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let rhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(self.inner.add(&rhs), &self.inner, other, false)
@@ -37788,7 +37852,7 @@ impl PySeries {
             return Ok(PySeries { inner });
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Add, true) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let lhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(lhs.add(&self.inner), &self.inner, other, false)
@@ -37808,7 +37872,7 @@ impl PySeries {
             return Ok(PySeries { inner });
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Sub, false) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let rhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(self.inner.sub(&rhs), &self.inner, other, false)
@@ -37821,7 +37885,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Sub, true) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let lhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(lhs.sub(&self.inner), &self.inner, other, false)
@@ -37834,7 +37898,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Mul, false) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let rhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(self.inner.mul(&rhs), &self.inner, other, false)
@@ -37847,7 +37911,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Mul, true) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let lhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(lhs.mul(&self.inner), &self.inner, other, false)
@@ -37859,7 +37923,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Div, false) {
-            return narrowed_arith(Ok(result), &self.inner, other, true);
+            return narrowed_arith(Ok(result?), &self.inner, other, true);
         }
         let rhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(self.inner.div(&rhs), &self.inner, other, true)
@@ -37871,7 +37935,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Div, true) {
-            return narrowed_arith(Ok(result), &self.inner, other, true);
+            return narrowed_arith(Ok(result?), &self.inner, other, true);
         }
         let lhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(lhs.div(&self.inner), &self.inner, other, true)
@@ -37886,7 +37950,7 @@ impl PySeries {
         // A plain number through the typed scalar kernel, as + - * / take it
         // (k // 3 broadcast the 3: 3.6 ms, pandas 0.75; br-frankenpandas-uf0mw).
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::FloorDiv, false) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let rhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(self.inner.floordiv(&rhs), &self.inner, other, false)
@@ -37899,7 +37963,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::FloorDiv, true) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let lhs = series_operand(py, other, &self.inner)?;
         narrowed_arith(lhs.floordiv(&self.inner), &self.inner, other, false)
@@ -37912,7 +37976,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Mod, false) {
-            let result = narrowed_arith(Ok(result), &self.inner, other, false)?;
+            let result = narrowed_arith(Ok(result?), &self.inner, other, false)?;
             return bool_numpy_series(result, bool_remainder(&self.inner, other));
         }
         let rhs = series_operand(py, other, &self.inner)?;
@@ -37927,7 +37991,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Mod, true) {
-            let result = narrowed_arith(Ok(result), &self.inner, other, false)?;
+            let result = narrowed_arith(Ok(result?), &self.inner, other, false)?;
             return bool_numpy_series(result, bool_remainder(&self.inner, other));
         }
         let lhs = series_operand(py, other, &self.inner)?;
@@ -37961,11 +38025,10 @@ impl PySeries {
         if let Some(res) = host_object_arith(py, &self.inner, other, "pow", false)? {
             return Ok(res);
         }
-        // An int64 / float64 Series (never bool, never masked) ** a plain
-        // number through the typed scalar kernel (k ** 2 42 ms, pandas 0.24;
-        // br-frankenpandas-uf0mw).
+        // Numeric scalar power keeps numpy's square, square-root and
+        // reciprocal kernels, including over nullable and narrow dtypes.
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Pow, false) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let target = match integer_scalar(other).filter(|_| boolean_series(&self.inner)) {
             Some(exponent) => Some(BoolNumpy::power(exponent)?),
@@ -37988,7 +38051,7 @@ impl PySeries {
             return Ok(res);
         }
         if let Some(result) = scalar_arith(&self.inner, other, ArithmeticOp::Pow, true) {
-            return narrowed_arith(Ok(result), &self.inner, other, false);
+            return narrowed_arith(Ok(result?), &self.inner, other, false);
         }
         let target = integer_scalar(other)
             .filter(|_| boolean_series(&self.inner))
@@ -39781,7 +39844,10 @@ impl PySeries {
             let inner = Python::attach(|py| object_diff(py, &self.inner, periods))?;
             return Ok(PySeries { inner });
         }
-        if matches!(column.dtype(), DType::Int64 | DType::Bool | DType::BoolNullable) {
+        if matches!(
+            column.dtype(),
+            DType::Int64 | DType::Bool | DType::BoolNullable
+        ) {
             let result = column.diff(periods).map_err(column_error_to_py)?;
             return wrap_series(Series::new(
                 self.inner.name(),
@@ -46287,7 +46353,7 @@ fn index_values_column(index: &Index) -> PyResult<Column> {
             IndexLabel::Datetime64(d) => Scalar::Datetime64(*d),
             IndexLabel::Object(object) => Scalar::Object(object.clone()),
             IndexLabel::Period(period) => Scalar::Period(*period),
-            IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+            IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
             IndexLabel::Null(k) => Scalar::Null(*k),
         })
         .collect();
@@ -47431,7 +47497,13 @@ fn align_axis_pair<'py>(
     };
     Ok((
         take_aligned(left, left_axis, &flatten(&target)?, left_rows, fill_value)?,
-        take_aligned(right, right_axis, &flatten(right_target)?, right_rows, fill_value)?,
+        take_aligned(
+            right,
+            right_axis,
+            &flatten(right_target)?,
+            right_rows,
+            fill_value,
+        )?,
     ))
 }
 
@@ -58480,10 +58552,13 @@ impl PyDataFrame {
             // result dtypes. Use the Series rules on each physical column
             // while retaining both axes (including repeated column labels).
             0 if self.inner.columns().ordered_columns().any(|col| {
-                matches!(col.dtype(), DType::Utf8 | DType::Period | DType::Categorical)
-                    || col.dtype().is_bool()
+                matches!(
+                    col.dtype(),
+                    DType::Utf8 | DType::Period | DType::Categorical
+                ) || col.dtype().is_bool()
                     || (col.dtype() == DType::Int64 && col.width().is_some())
-            }) => {
+            }) =>
+            {
                 let mut columns = Vec::with_capacity(self.inner.num_columns());
                 for pos in 0..self.inner.num_columns() {
                     let result = self.column_series_at(pos)?.diff(periods, None)?;
@@ -63589,9 +63664,10 @@ impl PyDataFrame {
         let rows = self.inner.index().labels().to_vec();
         let mut out = self.inner.clone();
         for name in self.inner.column_names() {
-            let (Some(this), Some(that)) =
-                (self.inner.column(name), other.column_matching(&self.inner, name))
-            else {
+            let (Some(this), Some(that)) = (
+                self.inner.column(name),
+                other.column_matching(&self.inner, name),
+            ) else {
                 continue;
             };
             let that = Series::new(name.as_str(), other.index().clone(), that.clone())
@@ -64330,7 +64406,9 @@ impl PyDataFrame {
     fn isetitem(&mut self, py: Python<'_>, loc: i64, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let position = take_positions(vec![loc], self.inner.num_columns())?[0];
         let (frame, column) = column_for_positional_write(py, &self.inner, value)?;
-        self.inner = frame.isetitem(position, column).map_err(frame_error_to_py)?;
+        self.inner = frame
+            .isetitem(position, column)
+            .map_err(frame_error_to_py)?;
         Ok(())
     }
 
@@ -65749,6 +65827,103 @@ fn loc_key_error(e: impl std::fmt::Display) -> PyErr {
     PyErr::new::<pyo3::exceptions::PyKeyError, _>(e.to_string())
 }
 
+/// A point queried against interval labels. Temporal points carry their
+/// exact nanoseconds and domain, so neither numeric keys nor naive dates
+/// can accidentally match an aware interval with the same epoch value.
+enum IntervalPoint {
+    Numeric(f64),
+    Temporal(i64, fp_types::TemporalIntervalKind),
+}
+
+impl IntervalPoint {
+    fn from_python(
+        value: &Bound<'_, PyAny>,
+        domain: Option<&fp_types::TemporalIntervalKind>,
+    ) -> PyResult<Option<Self>> {
+        let py = value.py();
+        if value
+            .getattr("ndim")
+            .and_then(|ndim| ndim.extract::<usize>())
+            .is_ok_and(|ndim| ndim != 0)
+        {
+            return Ok(None);
+        }
+        let value = if value.is_instance_of::<pyo3::types::PyString>() {
+            let parsed = match domain {
+                Some(fp_types::TemporalIntervalKind::Datetime { tz }) => {
+                    let kwargs = PyDict::new(py);
+                    if let Some(tz) = tz {
+                        kwargs.set_item("tz", tz)?;
+                    }
+                    py.get_type::<PyTimestamp>().call((value,), Some(&kwargs))
+                }
+                Some(fp_types::TemporalIntervalKind::Timedelta) => {
+                    py.get_type::<PyTimedelta>().call1((value,))
+                }
+                None => return Ok(None),
+            };
+            match parsed {
+                Ok(value) => value,
+                Err(_) => return Ok(None),
+            }
+        } else {
+            value.clone()
+        };
+        let Ok(scalar) = py_to_scalar(py, &value) else {
+            return Ok(None);
+        };
+        Ok(match scalar {
+            Scalar::Int64(value) => Some(Self::Numeric(value as f64)),
+            Scalar::Float64(value) if !value.is_nan() => Some(Self::Numeric(value)),
+            Scalar::Datetime64(nanos) if nanos != i64::MIN => {
+                let tz = match value.extract::<PyRef<'_, PyTimestamp>>() {
+                    Ok(stamp) => stamp.inner.tz.clone(),
+                    Err(_) => value
+                        .cast::<PyDateTime>()
+                        .ok()
+                        .map(py_datetime_zone)
+                        .transpose()?
+                        .flatten(),
+                };
+                Some(Self::Temporal(
+                    nanos,
+                    fp_types::TemporalIntervalKind::Datetime { tz },
+                ))
+            }
+            Scalar::Timedelta64(nanos) if nanos != i64::MIN => Some(Self::Temporal(
+                nanos,
+                fp_types::TemporalIntervalKind::Timedelta,
+            )),
+            _ => None,
+        })
+    }
+
+    fn from_label(label: &IndexLabel, zone: Option<&str>) -> Option<Self> {
+        match label {
+            IndexLabel::Int64(value) => Some(Self::Numeric(*value as f64)),
+            IndexLabel::Float64(value) if !value.0.is_nan() => Some(Self::Numeric(value.0)),
+            IndexLabel::Datetime64(nanos) if *nanos != i64::MIN => Some(Self::Temporal(
+                *nanos,
+                fp_types::TemporalIntervalKind::Datetime {
+                    tz: zone.map(str::to_owned),
+                },
+            )),
+            IndexLabel::Timedelta64(nanos) if *nanos != i64::MIN => Some(Self::Temporal(
+                *nanos,
+                fp_types::TemporalIntervalKind::Timedelta,
+            )),
+            _ => None,
+        }
+    }
+
+    fn held_by(&self, interval: &fp_types::Interval) -> bool {
+        match self {
+            Self::Numeric(value) => interval.contains(*value),
+            Self::Temporal(value, kind) => interval.contains_temporal(*value, kind),
+        }
+    }
+}
+
 /// pandas' IntervalIndex lookup of points (`s.loc[1.5]`, `s[[0.5, 2.5]]`,
 /// `s.loc[1.5] = 0`): over an index of intervals a real-number key is the
 /// interval holding it (several holding it, the boolean mask of their
@@ -65768,18 +65943,15 @@ fn interval_point_key<'py>(
         return Ok(key.clone());
     }
     let labels = index.labels();
-    let numpy_integer = py.import("numpy")?.getattr("integer")?;
-    let number = |item: &Bound<'py, PyAny>| {
-        !item.is_instance_of::<pyo3::types::PyBool>()
-            && (item.is_instance_of::<pyo3::types::PyInt>()
-                || item.is_instance_of::<pyo3::types::PyFloat>()
-                || item.is_instance(&numpy_integer).unwrap_or(false))
-    };
-    let holding = |point: f64| {
+    let domain = labels.iter().find_map(|label| match label {
+        IndexLabel::Interval(interval) => interval.temporal.as_ref().map(|value| &value.kind),
+        _ => None,
+    });
+    let holding = |point: &IntervalPoint| {
         let mut hits: Vec<&fp_types::Interval> = Vec::new();
         for label in labels {
             if let IndexLabel::Interval(interval) = label
-                && interval.contains(point)
+                && point.held_by(interval)
                 && !hits.contains(&interval)
             {
                 hits.push(interval);
@@ -65787,9 +65959,8 @@ fn interval_point_key<'py>(
         }
         hits
     };
-    if number(key) {
-        let point = key.extract::<f64>()?;
-        return match holding(point).as_slice() {
+    if let Some(point) = IntervalPoint::from_python(key, domain)? {
+        return match holding(&point).as_slice() {
             [] if reading => Err(PyErr::new::<pyo3::exceptions::PyKeyError, _>(
                 key.clone().unbind(),
             )),
@@ -65799,7 +65970,7 @@ fn interval_point_key<'py>(
             _ => Ok(PyList::new(
                 py,
                 labels.iter().map(|label| {
-                    matches!(label, IndexLabel::Interval(interval) if interval.contains(point))
+                    matches!(label, IndexLabel::Interval(interval) if point.held_by(interval))
                 }),
             )?
             .into_any()),
@@ -65810,12 +65981,10 @@ fn interval_point_key<'py>(
     }
     let items = if let Ok(list) = key.cast::<PyList>() {
         list.clone()
-    } else if let Ok(list) = key
-        .getattr("tolist")
-        .and_then(|tolist| tolist.call0())
-        .and_then(|list| list.cast_into::<PyList>().map_err(PyErr::from))
-    {
-        list
+    } else if key.hasattr("tolist")? {
+        // datetime64[ns].tolist() is a list of integers. Iterate the
+        // original array so those values remain datetime point keys.
+        PyList::new(py, key.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
     } else {
         return Ok(key.clone());
     };
@@ -65827,15 +65996,14 @@ fn interval_point_key<'py>(
     let mut found = false;
     let mut expanded: Vec<Bound<'py, PyAny>> = Vec::with_capacity(items.len());
     for item in items.iter() {
-        if !number(&item) {
+        let Some(point) = IntervalPoint::from_python(&item, domain)? else {
             expanded.push(item);
             continue;
-        }
-        let point = item.extract::<f64>()?;
-        let hits = holding(point);
+        };
+        let hits = holding(&point);
         if hits.is_empty() {
-            expanded.push(if floats {
-                point.into_bound_py_any(py)?
+            expanded.push(if floats && let IntervalPoint::Numeric(value) = point {
+                value.into_bound_py_any(py)?
             } else {
                 item
             });
@@ -65862,23 +66030,13 @@ fn index_intervals(index: &Index) -> (Vec<fp_types::Interval>, bool) {
         .labels()
         .iter()
         .filter_map(|label| match label {
-            IndexLabel::Interval(interval) => Some(*interval),
+            IndexLabel::Interval(interval) => Some(interval.clone()),
             _ => None,
         })
         .collect();
-    intervals.sort_by(|a, b| a.left.total_cmp(&b.left).then(a.right.total_cmp(&b.right)));
+    intervals.sort();
     let overlapping = intervals.windows(2).any(|pair| pair[0].overlaps(&pair[1]));
     (intervals, overlapping)
-}
-
-/// A number label as the point pandas compares with interval ends.
-#[allow(clippy::cast_precision_loss)] // an integer point is compared as pandas' float
-fn label_point(label: &IndexLabel) -> Option<f64> {
-    match label {
-        IndexLabel::Int64(v) => Some(*v as f64),
-        IndexLabel::Float64(v) => Some(v.0),
-        _ => None,
-    }
 }
 
 /// Reindex targets over an IntervalIndex as pandas' pointwise get_indexer
@@ -65894,7 +66052,10 @@ fn interval_point_targets(index: &Index, target: &Index) -> PyResult<Option<Vec<
         return Ok(None);
     }
     let targets = target.labels();
-    if !targets.iter().any(|label| label_point(label).is_some()) {
+    if !targets
+        .iter()
+        .any(|label| IntervalPoint::from_label(label, target.tz()).is_some())
+    {
         return Ok(None);
     }
     let (intervals, overlapping) = index_intervals(index);
@@ -65903,13 +66064,15 @@ fn interval_point_targets(index: &Index, target: &Index) -> PyResult<Option<Vec<
             "cannot reindex on an axis with duplicate labels",
         ));
     }
-    let point = label_point;
     let mapped: Vec<IndexLabel> = targets
         .iter()
         .map(|label| {
-            point(label)
-                .and_then(|p| intervals.iter().find(|interval| interval.contains(p)))
-                .map_or_else(|| label.clone(), |interval| IndexLabel::Interval(*interval))
+            IntervalPoint::from_label(label, target.tz())
+                .and_then(|point| intervals.iter().find(|interval| point.held_by(interval)))
+                .map_or_else(
+                    || label.clone(),
+                    |interval| IndexLabel::Interval(interval.clone()),
+                )
         })
         .collect();
     // No point held by an interval: nothing to read pointwise (and the
@@ -65937,7 +66100,7 @@ fn interval_drop_labels<'py>(
     // Points over an overlapping index are pandas' InvalidIndexError.
     let has_point = listed.try_iter()?.any(|item| {
         item.is_ok_and(|item| {
-            py_to_index_label(&item).is_ok_and(|label| label_point(&label).is_some())
+            IntervalPoint::from_python(&item, None).is_ok_and(|point| point.is_some())
         })
     });
     if has_point && index_intervals(index).1 {
@@ -65954,7 +66117,15 @@ fn holds_intervals(index: &Index) -> bool {
     // buffer's answer without a label made (br-frankenpandas-sj5bn), any
     // other's after one pass (every `.loc` and reindex scanned them;
     // br-frankenpandas-mcq15).
-    !index.is_empty() && index.label_kinds().within(fp_index::LabelKinds::INTERVAL)
+    let kinds = index.label_kinds();
+    let intervals = fp_index::LabelKinds::INTERVAL;
+    !index.is_empty()
+        && kinds.intersects(intervals)
+        && kinds.within(
+            intervals
+                .union(fp_index::LabelKinds::NAT)
+                .union(fp_index::LabelKinds::OTHER_NULL),
+        )
 }
 
 /// [`interval_point_key`] of a frame's `.loc` / `.at` key: a (rows,
@@ -80813,7 +80984,10 @@ fn flat_index_level_values(index: &Index, level: &Bound<'_, PyAny>) -> PyResult<
     })
 }
 
-fn group_category_column(index: &Index, categories: &fp_index::IndexCategories) -> PyResult<Column> {
+fn group_category_column(
+    index: &Index,
+    categories: &fp_index::IndexCategories,
+) -> PyResult<Column> {
     let ranks: HashMap<&IndexLabel, i64> = categories.categories.iter().zip(0_i64..).collect();
     let codes = index
         .labels()
@@ -82517,7 +82691,10 @@ impl PyGroupBy {
             [key]
                 if self.dropna
                     || (!self.unused.is_empty()
-                        && self.df.column(key).is_some_and(|column| !column.has_any_missing())) =>
+                        && self
+                            .df
+                            .column(key)
+                            .is_some_and(|column| !column.has_any_missing())) =>
             {
                 key
             }
@@ -84922,7 +85099,8 @@ fn missing_key_groups(
         .map_err(frame_error_to_py)?;
     let name = by.name();
     let groups = groups.set_names((!name.is_empty()).then_some(name));
-    let (codes, groups, unused) = complete_category_codes(codes, groups, by.column(), sort, unused)?;
+    let (codes, groups, unused) =
+        complete_category_codes(codes, groups, by.column(), sort, unused)?;
     Ok((
         Series::new("", by.index().clone(), codes).map_err(frame_error_to_py)?,
         groups,
@@ -84963,7 +85141,10 @@ fn complete_category_codes(
             pyo3::exceptions::PyRuntimeError::new_err("expected integer group codes")
         })?;
         Column::from_i64_values_owned(
-            values.iter().map(|&old| ranks[old as usize] as i64).collect(),
+            values
+                .iter()
+                .map(|&old| ranks[old as usize] as i64)
+                .collect(),
         )
     } else {
         codes
@@ -85605,7 +85786,8 @@ impl PySeriesGroupBy {
                     let mut df = df;
                     for level in 0..levels.nlevels() {
                         if let Some(categories) = levels.level_categories(level) {
-                            let index = levels.get_level_values(level).map_err(index_error_to_py)?;
+                            let index =
+                                levels.get_level_values(level).map_err(index_error_to_py)?;
                             let name = df.column_names()[level].clone();
                             df = df
                                 .with_column(name, group_category_column(&index, categories)?)
@@ -86555,7 +86737,10 @@ impl PySeriesGroupBy {
                     .collect::<PyResult<Vec<_>>>()?,
                 Err(_) => vec![py_to_index_label(name)?],
             };
-            if this.groups.as_ref().is_some_and(|axis| axis.categories().is_some())
+            if this
+                .groups
+                .as_ref()
+                .is_some_and(|axis| axis.categories().is_some())
                 && matches!(wanted.as_slice(), [key] if key.is_missing())
             {
                 return Err(pyo3::exceptions::PyKeyError::new_err(name.clone().unbind()));
@@ -86635,9 +86820,15 @@ impl PySeriesGroupBy {
         let mut groups = self.ordered_groups(true)?;
         // indices is the categorical key's reverse index, which excludes
         // NA even though reductions and iteration include that group.
-        if let Some(axis) = self.groups.as_ref().filter(|axis| axis.categories().is_some()) {
-            groups.retain(|(code, _)| !matches!(code, IndexLabel::Int64(i)
-                if axis.labels().get(*i as usize).is_some_and(IndexLabel::is_missing)));
+        if let Some(axis) = self
+            .groups
+            .as_ref()
+            .filter(|axis| axis.categories().is_some())
+        {
+            groups.retain(|(code, _)| {
+                !matches!(code, IndexLabel::Int64(i)
+                if axis.labels().get(*i as usize).is_some_and(IndexLabel::is_missing))
+            });
         }
         groups_dict(py, &groups, &self.key_levels(&groups), None)
     }
@@ -87151,7 +87342,9 @@ impl PySeriesGroupBy {
                 // Kept NA + unused categories: rank is already the position
                 // in the complete group axis, in either sort order.
                 index = Index::default_range(index.len());
-            } else if self.sort && let Some(meta) = key.categorical() {
+            } else if self.sort
+                && let Some(meta) = key.categorical()
+            {
                 index = index.take(&category_order(meta, &index));
             }
             let positions = prices.index().get_indexer(&index);
@@ -94143,19 +94336,24 @@ fn merge_impl(
     // A materialized index must not overwrite input columns or collide with
     // an indicator or a column name that suffixing will create.
     let temporary_name = |base: &str| {
-        let (left_suffix, right_suffix) = options.suffixes.as_ref().map_or(
-            (Some("_x"), Some("_y")),
-            |[left, right]| (left.as_deref(), right.as_deref()),
-        );
+        let (left_suffix, right_suffix) = options
+            .suffixes
+            .as_ref()
+            .map_or((Some("_x"), Some("_y")), |[left, right]| {
+                (left.as_deref(), right.as_deref())
+            });
         let mut name = base.to_owned();
         while left.column(&name).is_some()
             || right.column(&name).is_some()
             || options.indicator_name.as_deref() == Some(name.as_str())
-            || [left_suffix, right_suffix].into_iter().flatten().any(|suffix| {
-                name.strip_suffix(suffix).is_some_and(|source| {
-                    left.column(source).is_some() && right.column(source).is_some()
+            || [left_suffix, right_suffix]
+                .into_iter()
+                .flatten()
+                .any(|suffix| {
+                    name.strip_suffix(suffix).is_some_and(|source| {
+                        left.column(source).is_some() && right.column(source).is_some()
+                    })
                 })
-            })
         {
             name.push('_');
         }
@@ -94214,9 +94412,11 @@ fn merge_impl(
             &[left_key.to_owned()],
             &[right_key.to_owned()],
         )?;
-        let (Some(index_keys), Some(column_keys), Some(row_labels)) =
-            (merged.column(&index_key), merged.column(key), merged.column(&row_label))
-        else {
+        let (Some(index_keys), Some(column_keys), Some(row_labels)) = (
+            merged.column(&index_key),
+            merged.column(key),
+            merged.column(&row_label),
+        ) else {
             return Err(not_implemented("merge of an index with a column key"));
         };
         // An int key column filled stays int (the merge widened it for the
@@ -94277,7 +94477,9 @@ fn merge_impl(
         let keyed = |frame: &DataFrame| -> PyResult<DataFrame> {
             let key = index_key_column(frame.index())
                 .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
-            frame.with_column(&index_key, key).map_err(frame_error_to_py)
+            frame
+                .with_column(&index_key, key)
+                .map_err(frame_error_to_py)
         };
         let key = vec![index_key.clone()];
         // Two equal unique indexes pair row for row - pandas' Index.join of
@@ -95385,23 +95587,28 @@ fn date_range(
             .as_ref()
             .ok_or_else(three_of_four)?
             .custom_range(start, end, periods)?,
-        // pandas' linspace: numpy spaces the points in float64, truncates
-        // them to int64, and pins the last one to `end`.
+        // NumPy's integer linspace floors relative floating-point offsets.
+        // Keep the epoch integer: converting it to f64 would collapse
+        // adjacent modern timestamps. Long spans retain NumPy's rounding
+        // of the relative stop (including its final offset).
         (Some(first), Some(last), Some(periods), None) => {
+            let span = (i128::from(last) - i128::from(first)) as f64;
             let step = if periods > 1 {
-                (last as f64 - first as f64) / (periods - 1) as f64
+                span / (periods - 1) as f64
             } else {
                 0.0
             };
             (0..periods)
                 .map(|i| {
-                    if i + 1 == periods && periods > 1 {
-                        last
+                    let offset = if i + 1 == periods && periods > 1 {
+                        span
                     } else {
-                        (first as f64 + i as f64 * step) as i64
-                    }
+                        i as f64 * step
+                    };
+                    i64::try_from(i128::from(first) + offset.floor() as i128)
+                        .map_err(|_| out_of_range())
                 })
-                .collect()
+                .collect::<PyResult<Vec<_>>>()?
         }
         (_, _, _, freq) => {
             let freq = freq.unwrap_or("D");
@@ -98714,7 +98921,7 @@ fn scalar_to_index_label_converter(s: &Scalar) -> IndexLabel {
         // periods held ints; 45fzr).
         Scalar::Period(p) => IndexLabel::Period(*p),
         // An interval is its own label (it was its text; c27hq).
-        Scalar::Interval(inv) => IndexLabel::Interval(*inv),
+        Scalar::Interval(inv) => IndexLabel::Interval(inv.clone()),
         Scalar::Object(object) => IndexLabel::Object(object.clone()),
         Scalar::Null(k) => IndexLabel::Null(*k),
     }
@@ -101415,6 +101622,33 @@ pub(crate) struct IntervalTemporal {
 }
 
 impl IntervalTemporal {
+    fn subtype(&self) -> String {
+        match &self.stamps {
+            Some((Some(tz), _)) => format!("datetime64[ns, {tz}]"),
+            Some((None, _)) => "datetime64[ns]".to_owned(),
+            None => "timedelta64[ns]".to_owned(),
+        }
+    }
+
+    fn from_subtype(subtype: &str) -> Option<Self> {
+        let stamps = if subtype.starts_with("datetime64[") {
+            let zone = subtype
+                .split_once(", ")
+                .and_then(|(_, zone)| zone.strip_suffix(']'))
+                .map(str::to_owned);
+            Some((zone, StampUnit::Ns))
+        } else if subtype.starts_with("timedelta64[") {
+            None
+        } else {
+            return None;
+        };
+        Some(Self {
+            left: 0,
+            right: 0,
+            stamps,
+        })
+    }
+
     /// Both endpoints read from Python when either is a Timestamp or a
     /// Timedelta: the two the same kind (a Timestamp beside a number, or
     /// beside a Timedelta, is Python's TypeError at pandas' `<=` check) and
@@ -101507,7 +101741,7 @@ impl IntervalTemporal {
     /// or Timedeltas).
     fn same_kind(&self, other: &Self) -> bool {
         match (&self.stamps, &other.stamps) {
-            (Some((tz, _)), Some((other_tz, _))) => tz == other_tz,
+            (Some((tz, _)), Some((other_tz, _))) => tz.is_some() == other_tz.is_some(),
             (None, None) => true,
             _ => false,
         }
@@ -101571,30 +101805,39 @@ impl PyInterval {
         })
     }
 
-    /// The core interval this Python Interval is, its endpoint type kept.
-    /// One of Timestamps or Timedeltas has no core interval yet - its
-    /// float endpoints would round nanoseconds - so a Series or Index of
-    /// them is refused (br-frankenpandas-1qj7z).
+    /// The core interval with exact temporal endpoints, including its zone.
     fn core(&self) -> PyResult<fp_types::Interval> {
-        if self.temporal.is_some() {
-            return Err(not_implemented(
-                "a Series or Index of Intervals of Timestamps / Timedeltas (br-frankenpandas-1qj7z)",
-            ));
+        if let Some(temporal) = &self.temporal {
+            let result = match &temporal.stamps {
+                Some((tz, _)) => fp_types::Interval::datetime(
+                    temporal.left,
+                    temporal.right,
+                    tz.clone(),
+                    self.core_closed(),
+                ),
+                None => {
+                    fp_types::Interval::timedelta(temporal.left, temporal.right, self.core_closed())
+                }
+            };
+            return result
+                .map_err(|err| PyErr::new::<pyo3::exceptions::PyValueError, _>(err.to_string()));
         }
         Ok(self.numeric_core())
     }
 
-    /// [`Self::core`] of a numeric Interval (an IntervalIndex holds only
-    /// these: its constructor refuses the others).
-    fn numeric_core(&self) -> fp_types::Interval {
-        debug_assert!(self.temporal.is_none());
-        let closed = match self.closed {
+    fn core_closed(&self) -> fp_types::IntervalClosed {
+        match self.closed {
             "left" => fp_types::IntervalClosed::Left,
             "both" => fp_types::IntervalClosed::Both,
             "neither" => fp_types::IntervalClosed::Neither,
             _ => fp_types::IntervalClosed::Right,
-        };
-        let interval = fp_types::Interval::new(self.left, self.right, closed);
+        }
+    }
+
+    /// [`Self::core`] of a numeric interval.
+    fn numeric_core(&self) -> fp_types::Interval {
+        debug_assert!(self.temporal.is_none());
+        let interval = fp_types::Interval::new(self.left, self.right, self.core_closed());
         if self.int_endpoints {
             interval.with_int_endpoints()
         } else {
@@ -101609,7 +101852,16 @@ impl PyInterval {
             right: interval.right,
             closed: closed_side(interval.closed),
             int_endpoints: interval.subtype == fp_types::IntervalSubtype::Int64,
-            temporal: None,
+            temporal: interval.temporal.as_ref().map(|temporal| IntervalTemporal {
+                left: temporal.left,
+                right: temporal.right,
+                stamps: match &temporal.kind {
+                    fp_types::TemporalIntervalKind::Datetime { tz } => {
+                        Some((tz.clone(), StampUnit::Ns))
+                    }
+                    fp_types::TemporalIntervalKind::Timedelta => None,
+                },
+            }),
         }
     }
 
@@ -101715,6 +101967,9 @@ impl PyInterval {
 
     /// The order pandas sorts intervals in: by left, then right endpoint.
     fn sort_key(&self, other: &Self) -> std::cmp::Ordering {
+        if let (Some(this), Some(that)) = (&self.temporal, &other.temporal) {
+            return this.left.cmp(&that.left).then(this.right.cmp(&that.right));
+        }
         self.left
             .total_cmp(&other.left)
             .then(self.right.total_cmp(&other.right))
@@ -101879,7 +102134,12 @@ impl PyInterval {
                         && other.right == self.right
                         && other.closed == self.closed
                 }
-                (Some(this), Some(that)) => this == that && other.closed == self.closed,
+                (Some(this), Some(that)) => {
+                    this.same_kind(that)
+                        && this.left == that.left
+                        && this.right == that.right
+                        && other.closed == self.closed
+                }
                 _ => false,
             }
         })
@@ -101931,7 +102191,7 @@ impl PyInterval {
                 Some((tz, _)) => val
                     .extract::<PyRef<'_, PyTimestamp>>()
                     .ok()
-                    .filter(|stamp| &stamp.inner.tz == tz)
+                    .filter(|stamp| stamp.inner.tz.is_some() == tz.is_some())
                     .map(|stamp| stamp.inner.nanos),
                 None if val.is_instance_of::<PyNaTType>() => None,
                 None => duration_operand(val)?,
@@ -102043,6 +102303,214 @@ fn interval_endpoints(values: &Bound<'_, PyAny>) -> PyResult<(Vec<f64>, &'static
     Ok((endpoints, sub))
 }
 
+/// Endpoint arrays keep temporal nanoseconds separate from numeric floats.
+/// Their dtype remains available even when every endpoint is missing.
+enum IntervalEndpointValues {
+    Numeric(Vec<f64>, &'static str),
+    Temporal(Vec<i64>, IntervalTemporal),
+}
+
+impl IntervalEndpointValues {
+    fn of(values: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let dtype = values
+            .getattr("dtype")
+            .and_then(|dtype| dtype.str().map(|text| text.to_string()))
+            .ok();
+        if dtype.as_deref().is_some_and(|dtype| {
+            NumericWidth::parse(dtype).is_some() || matches!(dtype, "int64" | "float64")
+        }) {
+            let (values, subtype) = interval_endpoints(values)?;
+            return Ok(Self::Numeric(values, subtype));
+        }
+        let items = PyList::new(
+            values.py(),
+            values.try_iter()?.collect::<PyResult<Vec<_>>>()?,
+        )?;
+        let mut kind = dtype.as_deref().and_then(IntervalTemporal::from_subtype);
+        let mut saw_nat = false;
+        let mut temporal_values = Vec::with_capacity(items.len());
+        let mut numeric = false;
+        let mut zone: Option<Option<String>> = None;
+        for item in items.iter() {
+            let scalar = py_to_scalar(values.py(), &item)?;
+            let (nanos, this) = match scalar {
+                Scalar::Datetime64(nanos) => {
+                    let item_zone = match item.extract::<PyRef<'_, PyTimestamp>>() {
+                        Ok(stamp) => stamp.inner.tz.clone(),
+                        Err(_) => item
+                            .cast::<PyDateTime>()
+                            .ok()
+                            .map(py_datetime_zone)
+                            .transpose()?
+                            .flatten(),
+                    };
+                    if zone.as_ref().is_some_and(|seen| seen != &item_zone) {
+                        return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                            "category, object, and string subtypes are not supported for IntervalIndex",
+                        ));
+                    }
+                    zone = Some(item_zone.clone());
+                    (
+                        nanos,
+                        Some(IntervalTemporal {
+                            left: 0,
+                            right: 0,
+                            stamps: Some((item_zone, StampUnit::Ns)),
+                        }),
+                    )
+                }
+                Scalar::Timedelta64(nanos) => (
+                    nanos,
+                    Some(IntervalTemporal {
+                        left: 0,
+                        right: 0,
+                        stamps: None,
+                    }),
+                ),
+                Scalar::Null(missing) => {
+                    saw_nat |= missing == NullKind::NaT;
+                    let declared = item
+                        .getattr("dtype")
+                        .and_then(|dtype| dtype.str().map(|text| text.to_string()))
+                        .ok()
+                        .as_deref()
+                        .and_then(IntervalTemporal::from_subtype);
+                    (i64::MIN, declared)
+                }
+                Scalar::Float64(value) if value.is_nan() => (i64::MIN, None),
+                _ => {
+                    numeric = true;
+                    (i64::MIN, None)
+                }
+            };
+            if let Some(this) = this {
+                if kind.as_ref().is_some_and(|kind| !kind.same_kind(&this)) {
+                    return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                        "left and right must have the same dtype",
+                    ));
+                }
+                kind = Some(this);
+            }
+            temporal_values.push(nanos);
+        }
+        if let Some(mut kind) = kind.or_else(|| {
+            saw_nat.then(|| IntervalTemporal {
+                left: 0,
+                right: 0,
+                stamps: Some((None, StampUnit::Ns)),
+            })
+        }) {
+            if numeric {
+                return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                    "category, object, and string subtypes are not supported for IntervalIndex",
+                ));
+            }
+            if let Some((tz, _)) = &mut kind.stamps {
+                *tz = zone
+                    .flatten()
+                    .or_else(|| array_zone(values))
+                    .or_else(|| tz.clone());
+            }
+            return Ok(Self::Temporal(temporal_values, kind));
+        }
+        let (values, subtype) = interval_endpoints(items.as_any())?;
+        Ok(Self::Numeric(values, subtype))
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Numeric(values, _) => values.len(),
+            Self::Temporal(values, _) => values.len(),
+        }
+    }
+
+    fn subtype(&self) -> String {
+        match self {
+            Self::Numeric(_, subtype) => (*subtype).to_owned(),
+            Self::Temporal(_, kind) => kind.subtype(),
+        }
+    }
+
+    fn pair(
+        &self,
+        left: usize,
+        right: &Self,
+        at: usize,
+        closed: &'static str,
+    ) -> PyResult<PyInterval> {
+        let missing_error = || {
+            PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "missing values must be missing in the same location both left and right sides",
+            )
+        };
+        let interval = match (self, right) {
+            (Self::Numeric(left_values, left_sub), Self::Numeric(right_values, right_sub)) => {
+                let (left, right) = (left_values[left], right_values[at]);
+                if left.is_nan() != right.is_nan() {
+                    return Err(missing_error());
+                }
+                let mut interval = PyInterval::floats(left, right, closed)?;
+                interval.int_endpoints = left_sub == right_sub && *left_sub != "float64";
+                interval
+            }
+            (Self::Temporal(left_values, kind), Self::Temporal(right_values, other)) => {
+                if kind.stamps != other.stamps {
+                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                        "left and right must have the same time zone and dtype",
+                    ));
+                }
+                let (left, right) = (left_values[left], right_values[at]);
+                if (left == i64::MIN) != (right == i64::MIN) {
+                    return Err(missing_error());
+                }
+                if left == i64::MIN {
+                    return Ok(PyInterval::missing(closed));
+                }
+                PyInterval {
+                    left: left as f64,
+                    right: right as f64,
+                    closed,
+                    int_endpoints: false,
+                    temporal: Some(IntervalTemporal {
+                        left,
+                        right,
+                        stamps: kind.stamps.clone(),
+                    }),
+                }
+            }
+            _ => {
+                return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                    "left and right must have the same dtype",
+                ));
+            }
+        };
+        if interval
+            .temporal
+            .as_ref()
+            .map_or(interval.left > interval.right, |value| {
+                value.left > value.right
+            })
+        {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "left side of interval must be <= right side",
+            ));
+        }
+        Ok(interval)
+    }
+
+    fn breaks_index(&self, closed: &'static str, name: Option<&str>) -> PyResult<PyIntervalIndex> {
+        let intervals = (0..self.len().saturating_sub(1))
+            .map(|at| self.pair(at, self, at + 1, closed))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyIntervalIndex {
+            intervals,
+            name: name.map(str::to_owned),
+            subtype: Some(self.subtype()),
+            closed,
+        })
+    }
+}
+
 /// An IntervalIndex's element as Python holds it: the Interval, or NaN for
 /// a missing one (as pandas').
 fn interval_to_py(py: Python<'_>, interval: &PyInterval) -> PyResult<Py<PyAny>> {
@@ -102060,7 +102528,8 @@ fn interval_to_py(py: Python<'_>, interval: &PyInterval) -> PyResult<Py<PyAny>> 
 pub struct PyIntervalIndex {
     pub intervals: Vec<PyInterval>,
     pub name: Option<String>,
-    pub subtype: Option<&'static str>,
+    pub subtype: Option<String>,
+    pub closed: &'static str,
 }
 
 index_subclass_object!(PyIntervalIndex);
@@ -102077,15 +102546,60 @@ impl PyIntervalIndex {
         let payload = constructor_payload(
             py,
             vec![intervals.into_any()],
-            &[("name", slf.getattr("name")?)],
+            &[
+                ("name", slf.getattr("name")?),
+                ("closed", slf.getattr("closed")?),
+                ("dtype", slf.getattr("dtype")?),
+            ],
         )?;
         restore_call(py, "IntervalIndex", payload)
     }
 
     #[new]
-    #[pyo3(signature = (data=None, name=None))]
-    fn new(data: Option<&Bound<'_, PyAny>>, name: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (data=None, closed=None, dtype=None, copy=false, name=None, verify_integrity=true))]
+    fn new(
+        data: Option<&Bound<'_, PyAny>>,
+        closed: Option<&str>,
+        dtype: Option<&Bound<'_, PyAny>>,
+        copy: bool,
+        name: Option<&str>,
+        verify_integrity: bool,
+    ) -> PyResult<Self> {
+        let _ = (copy, verify_integrity);
         let mut intervals = Vec::new();
+        let source = data.and_then(|data| data.extract::<PyRef<'_, Self>>().ok());
+        let mut subtype = source.as_ref().and_then(|index| index.subtype.clone());
+        let mut dtype_closed = None;
+        if let Some(dtype) = dtype.filter(|dtype| !dtype.is_none()) {
+            let descriptor = if let Ok(dtype) = dtype.extract::<PyIntervalDtype>() {
+                dtype
+            } else {
+                let text = dtype.str()?.to_string();
+                let body = text
+                    .strip_prefix("interval[")
+                    .and_then(|text| text.strip_suffix(']'))
+                    .ok_or_else(|| {
+                        PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                            "dtype must be an IntervalDtype",
+                        )
+                    })?;
+                let (subtype, side) = match body.rsplit_once(", ") {
+                    Some((subtype, side)) if interval_side(side).is_ok() => {
+                        (subtype, Some(side.to_owned()))
+                    }
+                    _ => (body, None),
+                };
+                PyIntervalDtype {
+                    subtype: Some(subtype.to_owned()),
+                    closed: side,
+                }
+            };
+            subtype = descriptor.subtype;
+            dtype_closed = descriptor
+                .closed
+                .map(|side| interval_side(&side))
+                .transpose()?;
+        }
         if let Some(d) = data {
             if let Ok(list) = d.extract::<Vec<PyInterval>>() {
                 intervals = list;
@@ -102127,18 +102641,67 @@ impl PyIntervalIndex {
                     .collect();
             }
         }
-        // Intervals of Timestamps / Timedeltas have no IntervalIndex yet
-        // (br-frankenpandas-1qj7z).
-        if let Some(interval) = intervals
-            .iter()
-            .find(|interval| interval.temporal.is_some())
+        let passed_closed = closed.map(interval_side).transpose()?;
+        if passed_closed
+            .zip(dtype_closed)
+            .is_some_and(|(left, right)| left != right)
         {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "closed keyword does not match dtype.closed",
+            ));
+        }
+        let inferred_closed = intervals
+            .iter()
+            .find(|interval| !interval.is_missing())
+            .map(|interval| interval.closed);
+        let closed = passed_closed
+            .or(dtype_closed)
+            .or(inferred_closed)
+            .or_else(|| source.as_ref().map(|index| index.closed))
+            .unwrap_or("right");
+        if passed_closed.is_none()
+            && intervals
+                .iter()
+                .any(|interval| !interval.is_missing() && interval.closed != closed)
+        {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "intervals must all be closed on the same side",
+            ));
+        }
+        let kind = subtype
+            .as_deref()
+            .and_then(IntervalTemporal::from_subtype)
+            .or_else(|| {
+                intervals
+                    .iter()
+                    .find_map(|interval| interval.temporal.clone())
+            });
+        for interval in &mut intervals {
+            interval.closed = closed;
+            if interval.is_missing() {
+                continue;
+            }
+            match (&kind, &interval.temporal) {
+                (Some(kind), Some(value)) if kind.subtype() == value.subtype() => {}
+                (None, None) => {}
+                _ => {
+                    return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                        "category, object, and string subtypes are not supported for IntervalIndex",
+                    ));
+                }
+            }
             interval.core()?;
+        }
+        if let Some(kind) = kind {
+            subtype = Some(kind.subtype());
         }
         Ok(Self {
             intervals,
-            name: name.map(str::to_string),
-            subtype: None,
+            name: name
+                .map(str::to_string)
+                .or_else(|| source.as_ref().and_then(|index| index.name.clone())),
+            subtype,
+            closed,
         })
     }
 
@@ -102153,30 +102716,7 @@ impl PyIntervalIndex {
         name: Option<&str>,
     ) -> PyResult<Self> {
         let closed_str = interval_side(closed.unwrap_or("right"))?;
-        let (breaks, sub) = interval_endpoints(breaks)?;
-        let ints = sub != "float64";
-        // Fewer than two breaks bound no interval: pandas' empty index (it
-        // raised); a NaN break missing on one side of an interval only is
-        // pandas' ValueError (it made the interval).
-        if breaks
-            .windows(2)
-            .any(|pair| pair[0].is_nan() != pair[1].is_nan())
-        {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                "missing values must be missing in the same location both left and right sides",
-            ));
-        }
-        let mut intervals = Vec::with_capacity(breaks.len().saturating_sub(1));
-        for pair in breaks.windows(2) {
-            let mut interval = PyInterval::floats(pair[0], pair[1], closed_str)?;
-            interval.int_endpoints = ints;
-            intervals.push(interval);
-        }
-        Ok(Self {
-            intervals,
-            name: name.map(str::to_string),
-            subtype: Some(sub),
-        })
+        IntervalEndpointValues::of(breaks)?.breaks_index(closed_str, name)
     }
 
     /// Tuples of ints are interval[int64] intervals, as pandas'; a None or
@@ -102191,40 +102731,25 @@ impl PyIntervalIndex {
         name: Option<&str>,
     ) -> PyResult<Self> {
         let closed_str = interval_side(closed.unwrap_or("right"))?;
-        let mut pairs = Vec::new();
-        let mut ints = true;
+        let py = data.py();
+        let left = PyList::empty(py);
+        let right = PyList::empty(py);
         for pair in data.try_iter()? {
             let pair = pair?;
             if pair.is_none() || pair.extract::<f64>().is_ok_and(f64::is_nan) {
-                ints = false;
-                pairs.push((f64::NAN, f64::NAN));
+                left.append(py.None())?;
+                right.append(py.None())?;
                 continue;
             }
-            let (endpoints, sub) = interval_endpoints(&pair)?;
-            let whole = sub != "float64";
-            let [left, right] = endpoints[..] else {
+            if pair.len()? != 2 {
                 return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
                     "each tuple must hold a left and a right endpoint",
                 ));
-            };
-            ints &= whole;
-            pairs.push((left, right));
-        }
-        let mut intervals = Vec::with_capacity(pairs.len());
-        for (left, right) in pairs {
-            if left.is_nan() && right.is_nan() {
-                intervals.push(PyInterval::missing(closed_str));
-                continue;
             }
-            let mut interval = PyInterval::floats(left, right, closed_str)?;
-            interval.int_endpoints = ints;
-            intervals.push(interval);
+            left.append(pair.get_item(0)?)?;
+            right.append(pair.get_item(1)?)?;
         }
-        Ok(Self {
-            intervals,
-            name: name.map(str::to_string),
-            subtype: Some(if ints { "int64" } else { "float64" }),
-        })
+        Self::from_arrays(_cls, left.as_any(), right.as_any(), Some(closed_str), name)
     }
 
     /// Int left and right arrays are interval[int64] intervals, as pandas'.
@@ -102238,43 +102763,26 @@ impl PyIntervalIndex {
         name: Option<&str>,
     ) -> PyResult<Self> {
         let closed_str = interval_side(closed.unwrap_or("right"))?;
-        let (left, left_sub) = interval_endpoints(left)?;
-        let (right, right_sub) = interval_endpoints(right)?;
+        let left = IntervalEndpointValues::of(left)?;
+        let right = IntervalEndpointValues::of(right)?;
         if left.len() != right.len() {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
                 "left and right arrays must have equal length",
             ));
         }
-        let sub = match (left_sub, right_sub) {
-            ("uint64", "uint64") => "uint64",
-            ("int64", "int64") => "int64",
-            _ => "float64",
+        let subtype = if left.subtype() == right.subtype() {
+            left.subtype()
+        } else {
+            "float64".to_owned()
         };
-        let ints = sub != "float64";
-        let mut intervals = Vec::with_capacity(left.len());
-        for (l, r) in left.into_iter().zip(right) {
-            // Missing on both sides is a missing interval; on one side,
-            // pandas' ValueError.
-            match (l.is_nan(), r.is_nan()) {
-                (true, true) => {
-                    intervals.push(PyInterval::missing(closed_str));
-                    continue;
-                }
-                (true, false) | (false, true) => {
-                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                        "missing values must be missing in the same location both left and right sides",
-                    ));
-                }
-                (false, false) => {}
-            }
-            let mut interval = PyInterval::floats(l, r, closed_str)?;
-            interval.int_endpoints = ints;
-            intervals.push(interval);
-        }
+        let intervals = (0..left.len())
+            .map(|at| left.pair(at, &right, at, closed_str))
+            .collect::<PyResult<Vec<_>>>()?;
         Ok(Self {
             intervals,
             name: name.map(str::to_string),
-            subtype: Some(sub),
+            subtype: Some(subtype),
+            closed: closed_str,
         })
     }
 
@@ -102484,7 +102992,10 @@ impl PyIntervalIndex {
     /// pandas' `length`: each interval's right - left, int64 for int
     /// endpoints (it was the count of intervals; 4qg5w.7).
     #[getter]
-    fn length(&self) -> PyIndex {
+    fn length(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(result) = self.temporal_property(py, "length")? {
+            return Ok(result);
+        }
         let labels = self
             .intervals
             .iter()
@@ -102493,6 +103004,7 @@ impl PyIntervalIndex {
         PyIndex {
             inner: self.endpoint_index(labels),
         }
+        .into_py_any(py)
     }
 
     fn __len__(&self) -> usize {
@@ -102529,29 +103041,28 @@ impl PyIntervalIndex {
     /// pandas' repr: the intervals as its Index summary lists them (right-
     /// justified once they wrap; a missing one nan), then dtype and name. It
     /// printed the Rust structs.
-    fn __repr__(&self) -> String {
-        let items: Vec<String> = self
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let items = self
             .intervals
             .iter()
             .map(|iv| {
                 if iv.is_missing() {
-                    "nan".to_owned()
+                    Ok("nan".to_owned())
+                } else if iv.temporal.is_some() {
+                    iv.__str__(py)
                 } else {
-                    iv.numeric_str()
+                    Ok(iv.numeric_str())
                 }
             })
-            .collect();
+            .collect::<PyResult<Vec<_>>>()?;
         let mut attrs = vec![format!("dtype='{}'", self.interval_dtype().__repr__())];
         attrs.extend(self.name.as_ref().map(|name| format!("name='{name}'")));
-        pandas_index_text("IntervalIndex", &items, true, attrs)
+        Ok(pandas_index_text("IntervalIndex", &items, true, attrs))
     }
 
     #[getter]
     fn closed(&self) -> String {
-        self.intervals
-            .first()
-            .map_or("right", |iv| iv.closed)
-            .to_string()
+        self.closed.to_owned()
     }
 
     #[getter]
@@ -102602,7 +103113,10 @@ impl PyIntervalIndex {
     }
 
     #[getter]
-    fn left(&self) -> PyIndex {
+    fn left(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(result) = self.temporal_property(py, "left")? {
+            return Ok(result);
+        }
         let labels = self
             .intervals
             .iter()
@@ -102611,10 +103125,14 @@ impl PyIntervalIndex {
         PyIndex {
             inner: self.endpoint_index(labels),
         }
+        .into_py_any(py)
     }
 
     #[getter]
-    fn right(&self) -> PyIndex {
+    fn right(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(result) = self.temporal_property(py, "right")? {
+            return Ok(result);
+        }
         let labels = self
             .intervals
             .iter()
@@ -102623,10 +103141,14 @@ impl PyIntervalIndex {
         PyIndex {
             inner: self.endpoint_index(labels),
         }
+        .into_py_any(py)
     }
 
     #[getter]
-    fn mid(&self) -> PyIndex {
+    fn mid(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(result) = self.temporal_property(py, "mid")? {
+            return Ok(result);
+        }
         let labels = self
             .intervals
             .iter()
@@ -102635,6 +103157,7 @@ impl PyIntervalIndex {
         PyIndex {
             inner: Index::new(labels),
         }
+        .into_py_any(py)
     }
 
     #[getter]
@@ -102643,8 +103166,8 @@ impl PyIntervalIndex {
     }
 
     /// A numpy bool array, as pandas (it was a list).
-    fn contains(&self, point: f64) -> BoolArray {
-        BoolArray::from(self.to_rust().contains(point))
+    fn contains(&self, point: &Bound<'_, PyAny>) -> PyResult<BoolArray> {
+        Ok(BoolArray::from(self.point_mask(point)?))
     }
 
     /// pandas' `get_loc(key)`: the intervals equal to `key` (an Interval,
@@ -102659,9 +103182,10 @@ impl PyIntervalIndex {
                 .iter()
                 .map(|iv| iv.same_interval(&interval))
                 .collect()
+        } else if key.is_none() || key.extract::<f64>().is_ok_and(f64::is_nan) {
+            self.intervals.iter().map(PyInterval::is_missing).collect()
         } else {
-            let point: f64 = key.extract().map_err(|_| missing())?;
-            self.to_rust().contains(point)
+            self.point_mask(key).map_err(|_| missing())?
         };
         let positions: Vec<usize> = (0..mask.len()).filter(|&at| mask[at]).collect();
         match positions.as_slice() {
@@ -102680,7 +103204,11 @@ impl PyIntervalIndex {
     /// none, as an int64 array (a list; Interval targets raised; 4qg5w.7).
     #[pyo3(signature = (target))]
     fn get_indexer(&self, target: &Bound<'_, PyAny>) -> PyResult<IndexerArray> {
-        let index = self.to_rust();
+        if !self.is_unique() || self.is_overlapping() {
+            return Err(InvalidIndexError::new_err(
+                "cannot handle overlapping indices; use IntervalIndex.get_indexer_non_unique",
+            ));
+        }
         let mut positions = Vec::new();
         for item in target.try_iter()? {
             let item = item?;
@@ -102688,9 +103216,12 @@ impl PyIntervalIndex {
                 self.intervals
                     .iter()
                     .position(|iv| iv.same_interval(&interval))
+            } else if item.is_none() {
+                self.intervals.iter().position(PyInterval::is_missing)
             } else {
-                let point: f64 = item.extract()?;
-                index.get_indexer(&[point]).into_iter().next().flatten()
+                self.point_mask(&item)
+                    .ok()
+                    .and_then(|mask| mask.into_iter().position(|found| found))
             };
             positions.push(position.map_or(-1, |at| i64::try_from(at).unwrap_or(i64::MAX)));
         }
@@ -102708,7 +103239,17 @@ impl PyIntervalIndex {
         let tuples = self
             .intervals
             .iter()
-            .map(|iv| PyTuple::new(py, [iv.endpoint(py, iv.left)?, iv.endpoint(py, iv.right)?]))
+            .map(|iv| {
+                let endpoints = if iv.is_missing() && self.temporal_kind().is_some() {
+                    [
+                        nat_object(py)?.into_bound(py),
+                        nat_object(py)?.into_bound(py),
+                    ]
+                } else {
+                    [iv.left(py)?, iv.right(py)?]
+                };
+                PyTuple::new(py, endpoints)
+            })
             .collect::<PyResult<Vec<_>>>()?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("tupleize_cols", false)?;
@@ -102732,7 +103273,16 @@ impl PyIntervalIndex {
         BoolArray::from(
             self.intervals
                 .iter()
-                .map(|iv| iv.left.total_cmp(&iv.right).is_eq() && iv.closed != "both")
+                .map(|iv| {
+                    !iv.is_missing()
+                        && iv
+                            .temporal
+                            .as_ref()
+                            .map_or(iv.left.total_cmp(&iv.right).is_eq(), |value| {
+                                value.left == value.right
+                            })
+                        && iv.closed != "both"
+                })
                 .collect::<Vec<_>>(),
         )
     }
@@ -102740,9 +103290,11 @@ impl PyIntervalIndex {
     /// pandas' `equals(other)`: another IntervalIndex of the same intervals
     /// in the same order (there was none).
     fn equals(&self, other: &Bound<'_, PyAny>) -> bool {
-        other
-            .extract::<PyRef<'_, Self>>()
-            .is_ok_and(|other| self.same_intervals(&other))
+        other.extract::<PyRef<'_, Self>>().is_ok_and(|other| {
+            let compatible = self.temporal_kind().map(|kind| kind.subtype())
+                == other.temporal_kind().map(|kind| kind.subtype());
+            compatible && self.same_intervals(&other)
+        })
     }
 
     /// pandas' `sort_values(ascending=True)`: by left, then right endpoint
@@ -102763,7 +103315,8 @@ impl PyIntervalIndex {
         Self {
             intervals,
             name: self.name.clone(),
-            subtype: self.subtype,
+            subtype: self.subtype.clone(),
+            closed: self.closed,
         }
     }
 
@@ -102803,7 +103356,8 @@ impl PyIntervalIndex {
             Self {
                 intervals,
                 name: None,
-                subtype: this.subtype,
+                subtype: this.subtype.clone(),
+                closed: this.closed,
             },
         ))
     }
@@ -102819,7 +103373,8 @@ impl PyIntervalIndex {
         Self {
             intervals,
             name: self.name.clone(),
-            subtype: self.subtype,
+            subtype: self.subtype.clone(),
+            closed: self.closed,
         }
     }
 
@@ -102937,7 +103492,8 @@ impl PyIntervalIndex {
                 .cloned()
                 .collect(),
             name: self.name.clone(),
-            subtype: self.subtype,
+            subtype: self.subtype.clone(),
+            closed: self.closed,
         })
     }
 
@@ -102969,7 +103525,11 @@ impl PyIntervalIndex {
         Ok(Self {
             intervals,
             name: self.name.clone(),
-            subtype: Some(if ints { "int64" } else { "float64" }),
+            subtype: self
+                .temporal_kind()
+                .map(|kind| kind.subtype())
+                .or_else(|| Some(if ints { "int64" } else { "float64" }.to_owned())),
+            closed: self.closed,
         })
     }
 
@@ -102980,16 +103540,18 @@ impl PyIntervalIndex {
     }
 
     fn set_closed(&self, closed: &str) -> PyResult<Self> {
+        let closed = interval_side(closed)?;
         let mut intervals = Vec::with_capacity(self.intervals.len());
         for iv in &self.intervals {
-            let mut next = PyInterval::floats(iv.left, iv.right, closed)?;
-            next.int_endpoints = iv.int_endpoints;
+            let mut next = iv.clone();
+            next.closed = closed;
             intervals.push(next);
         }
         Ok(Self {
             intervals,
             name: self.name.clone(),
-            subtype: self.subtype,
+            subtype: self.subtype.clone(),
+            closed,
         })
     }
 
@@ -102998,25 +103560,23 @@ impl PyIntervalIndex {
     /// compare with these numeric intervals: Python's TypeError, as pandas'
     /// (its float endpoints were compared; br-frankenpandas-1qj7z).
     fn overlaps(&self, other: &PyInterval) -> PyResult<BoolArray> {
-        if other.temporal.is_some() {
+        let kind = self.temporal_kind();
+        let compatible = match (&kind, &other.temporal) {
+            (Some(this), Some(that)) => this.same_kind(that),
+            (None, None) => true,
+            _ => false,
+        };
+        if !compatible {
             return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
                 "'<' not supported between the IntervalIndex's endpoints and the Interval's",
             ));
         }
-        let other_closed = match other.closed {
-            "left" => fp_types::IntervalClosed::Left,
-            "both" => fp_types::IntervalClosed::Both,
-            "neither" => fp_types::IntervalClosed::Neither,
-            _ => fp_types::IntervalClosed::Right,
-        };
-        let other_iv = fp_types::Interval::new(other.left, other.right, other_closed);
+        let other_iv = other.core()?;
         Ok(BoolArray::from(self.to_rust().overlaps(&other_iv)))
     }
 
     fn to_index(&self) -> PyIndex {
-        PyIndex {
-            inner: self.to_rust().to_index(),
-        }
+        self.as_py_index()
     }
 }
 
@@ -103043,7 +103603,7 @@ impl PyIntervalIndex {
                 if interval.is_missing() {
                     IndexLabel::Null(NullKind::NaN)
                 } else {
-                    IndexLabel::Interval(interval.numeric_core())
+                    IndexLabel::Interval(interval.core().expect("validated interval endpoints"))
                 }
             })
             .collect();
@@ -103070,19 +103630,38 @@ impl PyIntervalIndex {
     ) -> PyResult<Py<PyAny>> {
         let flat = Bound::new(py, self.as_py_index())?;
         let result = flat.call_method(method, args, kwargs)?;
-        let rewrap = |item: &Bound<'_, PyAny>| -> PyResult<Py<PyAny>> {
-            match plain_index_ref(item) {
-                Ok(index) => {
-                    let out = flat_index_to_py(py, &index.inner)?;
-                    if let Ok(mut iv_idx) = out.bind(py).extract::<PyRefMut<'_, PyIntervalIndex>>()
-                    {
-                        iv_idx.subtype = self.subtype;
+        let rewrap =
+            |item: &Bound<'_, PyAny>| -> PyResult<Py<PyAny>> {
+                match plain_index_ref(item) {
+                    Ok(index) => {
+                        if index.inner.labels().iter().all(|label| {
+                            matches!(label, IndexLabel::Interval(_) | IndexLabel::Null(_))
+                        }) {
+                            let intervals = index
+                                .inner
+                                .labels()
+                                .iter()
+                                .map(|label| match label {
+                                    IndexLabel::Interval(interval) => PyInterval::of(interval),
+                                    _ => PyInterval::missing(self.closed),
+                                })
+                                .collect();
+                            return Self {
+                                intervals,
+                                name: index.inner.name().map(String::from),
+                                subtype: self
+                                    .subtype
+                                    .clone()
+                                    .or_else(|| Some(self.effective_subtype().into_owned())),
+                                closed: self.closed,
+                            }
+                            .into_py_any(py);
+                        }
+                        flat_index_to_py(py, &index.inner)
                     }
-                    Ok(out)
+                    Err(_) => Ok(item.clone().unbind()),
                 }
-                Err(_) => Ok(item.clone().unbind()),
-            }
-        };
+            };
         if let Ok(tuple) = result.cast::<PyTuple>() {
             let items = tuple
                 .iter()
@@ -103136,7 +103715,7 @@ impl PyIntervalIndex {
             None
         };
         let subtype = if self.subtype == other.subtype {
-            self.subtype
+            self.subtype.clone()
         } else {
             None
         };
@@ -103144,26 +103723,35 @@ impl PyIntervalIndex {
             intervals,
             name,
             subtype,
+            closed: self.closed,
         }
     }
 
-    fn effective_subtype(&self) -> &'static str {
-        if let Some(sub) = self.subtype
-            && !self.intervals.iter().any(PyInterval::is_missing)
+    fn effective_subtype(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(sub) = self.subtype.as_deref()
+            && (IntervalTemporal::from_subtype(sub).is_some()
+                || !self.intervals.iter().any(PyInterval::is_missing))
         {
-            return sub;
+            return std::borrow::Cow::Borrowed(sub);
+        }
+        if let Some(kind) = self
+            .intervals
+            .iter()
+            .find_map(|interval| interval.temporal.as_ref())
+        {
+            return std::borrow::Cow::Owned(kind.subtype());
         }
         if self.intervals.iter().all(|iv| iv.int_endpoints) {
-            "int64"
+            std::borrow::Cow::Borrowed("int64")
         } else {
-            "float64"
+            std::borrow::Cow::Borrowed("float64")
         }
     }
 
     fn endpoint_index(&self, labels: Vec<IndexLabel>) -> Index {
         let sub = self.effective_subtype();
         let idx = Index::new(labels);
-        match sub {
+        match sub.as_ref() {
             "uint64" => idx.with_width(NumericWidth::UInt64),
             "float64" if idx.is_empty() => {
                 idx.with_declared_dtype(Some(fp_index::DeclaredDtype::Float64))
@@ -103177,7 +103765,7 @@ impl PyIntervalIndex {
     fn interval_dtype(&self) -> PyIntervalDtype {
         let subtype = self.effective_subtype();
         PyIntervalDtype {
-            subtype: Some(subtype.to_owned()),
+            subtype: Some(subtype.into_owned()),
             closed: Some(self.closed()),
         }
     }
@@ -103193,23 +103781,138 @@ impl PyIntervalIndex {
         }
     }
 
+    fn temporal_kind(&self) -> Option<IntervalTemporal> {
+        self.intervals
+            .iter()
+            .find_map(|interval| interval.temporal.clone())
+            .or_else(|| {
+                self.subtype
+                    .as_deref()
+                    .and_then(IntervalTemporal::from_subtype)
+            })
+    }
+
+    /// Typed accessors must never round absolute timestamps through f64.
+    fn temporal_property(&self, py: Python<'_>, property: &str) -> PyResult<Option<Py<PyAny>>> {
+        let Some(kind) = self.temporal_kind() else {
+            return Ok(None);
+        };
+        let values = self
+            .intervals
+            .iter()
+            .map(|interval| {
+                let Some(value) = &interval.temporal else {
+                    return Ok(i64::MIN);
+                };
+                let nanos = match property {
+                    "left" => i128::from(value.left),
+                    "right" => i128::from(value.right),
+                    "mid" => {
+                        i128::from(value.left)
+                            + (i128::from(value.right) - i128::from(value.left)) / 2
+                    }
+                    _ => i128::from(value.right) - i128::from(value.left),
+                };
+                i64::try_from(nanos).map_err(|_| {
+                    OutOfBoundsTimedelta::new_err("Result is too large for pandas.Timedelta")
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let result = if property != "length"
+            && let Some((tz, _)) = &kind.stamps
+        {
+            let mut inner = DatetimeIndex::new(values);
+            if let Some(tz) = tz {
+                inner = inner.with_tz(Some(tz)).map_err(index_error_to_py)?;
+            }
+            PyDatetimeIndex { inner }.into_py_any(py)?
+        } else {
+            PyTimedeltaIndex {
+                inner: TimedeltaIndex::new(values),
+            }
+            .into_py_any(py)?
+        };
+        Ok(Some(result))
+    }
+
+    fn point_mask(&self, point: &Bound<'_, PyAny>) -> PyResult<Vec<bool>> {
+        let Some(kind) = self.temporal_kind() else {
+            return Ok(self.to_rust().contains(point.extract::<f64>()?));
+        };
+        if point.is_instance_of::<PyNaTType>() || is_pandas_nat(point) {
+            return Ok(vec![false; self.intervals.len()]);
+        }
+        let invalid = || {
+            PyErr::new::<pyo3::exceptions::PyTypeError, _>(format!(
+                "Invalid comparison between dtype={} and {}",
+                kind.subtype(),
+                point
+                    .get_type()
+                    .name()
+                    .map_or_else(|_| "object".to_owned(), |name| name.to_string())
+            ))
+        };
+        let converted = if point.is_instance_of::<pyo3::types::PyString>() {
+            match &kind.stamps {
+                Some((tz, _)) => {
+                    let kwargs = PyDict::new(point.py());
+                    if let Some(tz) = tz {
+                        kwargs.set_item("tz", tz)?;
+                    }
+                    point
+                        .py()
+                        .get_type::<PyTimestamp>()
+                        .call((point,), Some(&kwargs))?
+                }
+                None => point.py().get_type::<PyTimedelta>().call1((point,))?,
+            }
+        } else {
+            point.clone()
+        };
+        let scalar = py_to_scalar(point.py(), &converted).map_err(|_| invalid())?;
+        let nanos = match (&kind.stamps, scalar) {
+            (_, Scalar::Null(NullKind::NaT)) => return Ok(vec![false; self.intervals.len()]),
+            (Some((tz, _)), Scalar::Datetime64(nanos)) => {
+                let zone = match converted.extract::<PyRef<'_, PyTimestamp>>() {
+                    Ok(stamp) => stamp.inner.tz.clone(),
+                    Err(_) => converted
+                        .cast::<PyDateTime>()
+                        .ok()
+                        .map(py_datetime_zone)
+                        .transpose()?
+                        .flatten(),
+                };
+                if zone.is_some() != tz.is_some() {
+                    return Err(invalid());
+                }
+                nanos
+            }
+            (None, Scalar::Timedelta64(nanos)) => nanos,
+            _ => return Err(invalid()),
+        };
+        Ok(self
+            .intervals
+            .iter()
+            .map(|interval| {
+                interval.temporal.as_ref().is_some_and(|value| {
+                    PyInterval::holds(interval.closed, value.left, value.right, nanos)
+                })
+            })
+            .collect())
+    }
+
     pub fn to_rust(&self) -> fp_index::IntervalIndex {
         let values: Vec<fp_types::Interval> = self
             .intervals
             .iter()
-            .map(|iv| {
-                let closed = match iv.closed {
-                    "left" => fp_types::IntervalClosed::Left,
-                    "both" => fp_types::IntervalClosed::Both,
-                    "neither" => fp_types::IntervalClosed::Neither,
-                    _ => fp_types::IntervalClosed::Right,
-                };
-                fp_types::Interval::new(iv.left, iv.right, closed)
-            })
+            .map(|iv| iv.core().expect("validated interval endpoints"))
             .collect();
-        let closed = values
-            .first()
-            .map_or(fp_types::IntervalClosed::Right, |iv| iv.closed);
+        let closed = match self.closed {
+            "left" => fp_types::IntervalClosed::Left,
+            "both" => fp_types::IntervalClosed::Both,
+            "neither" => fp_types::IntervalClosed::Neither,
+            _ => fp_types::IntervalClosed::Right,
+        };
         fp_index::IntervalIndex::new_with_options(values, closed, self.name.clone())
     }
 
@@ -103219,6 +103922,7 @@ impl PyIntervalIndex {
             intervals,
             name: rust_idx.name().map(String::from),
             subtype: None,
+            closed: closed_side(rust_idx.closed()),
         }
     }
 }
@@ -107858,6 +108562,7 @@ pub fn array(
 #[pyfunction]
 #[pyo3(signature = (start=None, end=None, periods=None, freq=None, name=None, closed="right"))]
 pub fn interval_range(
+    py: Python<'_>,
     start: Option<&Bound<'_, PyAny>>,
     end: Option<&Bound<'_, PyAny>>,
     periods: Option<usize>,
@@ -107865,6 +108570,176 @@ pub fn interval_range(
     name: Option<&str>,
     closed: Option<&str>,
 ) -> PyResult<PyIntervalIndex> {
+    let start = start.filter(|value| !value.is_none());
+    let end = end.filter(|value| !value.is_none());
+    let freq = freq.filter(|value| !value.is_none());
+    let temporal_endpoint =
+        |value: Option<&Bound<'_, PyAny>>| -> PyResult<Option<IntervalTemporal>> {
+            let Some(value) = value else {
+                return Ok(None);
+            };
+            match py_to_scalar(py, value)? {
+                Scalar::Datetime64(nanos) => {
+                    let zone = match value.extract::<PyRef<'_, PyTimestamp>>() {
+                        Ok(stamp) => stamp.inner.tz.clone(),
+                        Err(_) => value
+                            .cast::<PyDateTime>()
+                            .ok()
+                            .map(py_datetime_zone)
+                            .transpose()?
+                            .flatten(),
+                    };
+                    Ok(Some(IntervalTemporal {
+                        left: nanos,
+                        right: nanos,
+                        stamps: Some((zone, StampUnit::Ns)),
+                    }))
+                }
+                Scalar::Timedelta64(nanos) => Ok(Some(IntervalTemporal {
+                    left: nanos,
+                    right: nanos,
+                    stamps: None,
+                })),
+                _ => Ok(None),
+            }
+        };
+    let temporal_start = temporal_endpoint(start)?;
+    let temporal_end = temporal_endpoint(end)?;
+    if let Some(kind) = temporal_start.as_ref().or(temporal_end.as_ref()) {
+        if start.is_some() != temporal_start.is_some()
+            || end.is_some() != temporal_end.is_some()
+            || temporal_start
+                .as_ref()
+                .zip(temporal_end.as_ref())
+                .is_some_and(|(a, b)| a.stamps != b.stamps)
+        {
+            return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+                "start and end must have the same type and time zone",
+            ));
+        }
+        let closed = interval_side(closed.unwrap_or("right"))?;
+        let count_overflow = || PyErr::new::<pyo3::exceptions::PyValueError, _>("array is too big");
+        if kind.stamps.is_some() {
+            // Reuse the calendar-aware generator: business/month offsets and
+            // day frequencies cross DST in local time, sub-day ticks in UTC.
+            let left = temporal_start
+                .as_ref()
+                .map(|value| value.endpoint(py, value.left))
+                .transpose()?;
+            let right = temporal_end
+                .as_ref()
+                .map(|value| value.endpoint(py, value.left))
+                .transpose()?;
+            let fixed = freq
+                .map(duration_operand)
+                .transpose()?
+                .flatten()
+                .map(|nanos| pyo3::types::PyString::new(py, &format!("{nanos}ns")).into_any());
+            let dates = date_range(
+                py,
+                left.as_ref(),
+                right.as_ref(),
+                periods
+                    .map(|count| count.checked_add(1).ok_or_else(count_overflow))
+                    .transpose()?,
+                fixed.as_ref().or(freq),
+                None,
+                false,
+                None,
+                "both",
+                None,
+            )?;
+            let metadata = IntervalTemporal {
+                left: 0,
+                right: 0,
+                stamps: Some((dates.inner.tz(), StampUnit::Ns)),
+            };
+            return IntervalEndpointValues::Temporal(dates.inner.asi8(), metadata)
+                .breaks_index(closed, name);
+        }
+        let step = match freq {
+            Some(freq) => Some(match duration_operand(freq)? {
+                Some(nanos) => nanos,
+                None => fixed_freq_nanos(&freq_alias(freq, "interval_range")?)?,
+            }),
+            None if start.is_none() || end.is_none() || periods.is_none() => {
+                Some(86_400_000_000_000)
+            }
+            None => None,
+        };
+        let given = [
+            start.is_some(),
+            end.is_some(),
+            periods.is_some(),
+            step.is_some(),
+        ]
+        .into_iter()
+        .filter(|given| *given)
+        .count();
+        if given != 3 {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "Of the four parameters: start, end, periods, and freq, exactly three must be specified",
+            ));
+        }
+        if step == Some(0) {
+            return Err(PyErr::new::<pyo3::exceptions::PyZeroDivisionError, _>(
+                "integer division or modulo by zero",
+            ));
+        }
+        let left = temporal_start.as_ref().map(|value| i128::from(value.left));
+        let right = temporal_end.as_ref().map(|value| i128::from(value.left));
+        let (first, count, span, step) = match (left, right, periods, step) {
+            (Some(left), Some(right), Some(count), None) => (left, count, Some(right - left), 0),
+            (Some(left), Some(right), None, Some(step)) => {
+                let count = ((right - left) / i128::from(step)).max(0);
+                (
+                    left,
+                    usize::try_from(count).map_err(|_| count_overflow())?,
+                    None,
+                    i128::from(step),
+                )
+            }
+            (Some(left), None, Some(count), Some(step)) => (left, count, None, i128::from(step)),
+            (None, Some(right), Some(count), Some(step)) => (
+                right - i128::from(step) * count as i128,
+                count,
+                None,
+                i128::from(step),
+            ),
+            _ => unreachable!("three validated interval range parameters"),
+        };
+        let size = count.checked_add(1).ok_or_else(count_overflow)?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(size)
+            .map_err(|_| count_overflow())?;
+        for at in 0..size {
+            let value = match span {
+                Some(span) if count > 0 => {
+                    let start = first as f64;
+                    let end = (first + span) as f64;
+                    let value = if at == count {
+                        end
+                    } else {
+                        start + at as f64 * ((end - start) / count as f64)
+                    };
+                    value as i128
+                }
+                Some(_) => first,
+                None => first + step * at as i128,
+            };
+            let nanos = i64::try_from(value).map_err(|_| {
+                OutOfBoundsTimedelta::new_err("Cannot generate range with these endpoints")
+            })?;
+            if nanos == i64::MIN {
+                return Err(OutOfBoundsTimedelta::new_err(
+                    "Cannot generate range with NaT endpoints",
+                ));
+            }
+            values.push(nanos);
+        }
+        return IntervalEndpointValues::Temporal(values, kind.clone()).breaks_index(closed, name);
+    }
     // Int start / end / freq give int64 intervals when every break is whole
     // (pandas downcasts the breaks losslessly; they were always float64).
     let int_or_absent = |value: Option<&Bound<'_, PyAny>>| {
@@ -107972,6 +108847,7 @@ pub fn interval_range(
         intervals,
         name: name.map(str::to_string),
         subtype: None,
+        closed: side,
     })
 }
 
@@ -111102,15 +111978,19 @@ fn write_csv_py(
             let index_labels = frame.index().labels();
             if args.index
                 && frame.row_multiindex().is_none()
-                && index_labels.iter().any(|label| matches!(label, IndexLabel::Float64(_)))
-                && index_labels.iter().all(|label| {
-                    matches!(label, IndexLabel::Float64(_) | IndexLabel::Null(_))
-                })
+                && index_labels
+                    .iter()
+                    .any(|label| matches!(label, IndexLabel::Float64(_)))
+                && index_labels
+                    .iter()
+                    .all(|label| matches!(label, IndexLabel::Float64(_) | IndexLabel::Null(_)))
             {
                 let labels = index_labels
                     .iter()
                     .map(|label| match label {
-                        IndexLabel::Float64(v) if !v.0.is_nan() => Ok(IndexLabel::Utf8(render(v.0)?)),
+                        IndexLabel::Float64(v) if !v.0.is_nan() => {
+                            Ok(IndexLabel::Utf8(render(v.0)?))
+                        }
                         other => Ok(other.clone()),
                     })
                     .collect::<PyResult<Vec<_>>>()?;
@@ -111146,8 +112026,7 @@ fn write_csv_py(
     // any length, as pandas writes them) or False for none (a list and False
     // were refused, and a label over a row MultiIndex was dropped;
     // br-frankenpandas-u6p7i).
-    let index_header = match args.index_label.filter(|label| !label.is_none())
-    {
+    let index_header = match args.index_label.filter(|label| !label.is_none()) {
         None => None,
         Some(label) if label.is_instance_of::<pyo3::types::PyBool>() && !label.is_truthy()? => {
             Some(Vec::new())
@@ -113634,9 +114513,7 @@ fn restored_masked_float_column(
         return Ok(column.clone());
     };
     let invalid = || {
-        PyErr::new::<pyo3::exceptions::PyValueError, _>(
-            "invalid nullable float validity in pickle",
-        )
+        PyErr::new::<pyo3::exceptions::PyValueError, _>("invalid nullable float validity in pickle")
     };
     if column.dtype() != DType::Float64Nullable || validity.len() != column.len() {
         return Err(invalid());
@@ -116208,6 +117085,7 @@ mod tests {
             ],
             name: Some("iv_idx".to_string()),
             subtype: None,
+            closed: "right",
         };
 
         assert_eq!(pii.closed(), "right");
@@ -116234,15 +117112,25 @@ mod tests {
         });
         assert_eq!(pii.name(), Some("iv_idx".to_string()));
 
-        let left = pii.left();
-        assert_eq!(left.len(), 2);
-        let right = pii.right();
-        assert_eq!(right.len(), 2);
-        let mid = pii.mid();
-        assert_eq!(mid.len(), 2);
-
-        assert_eq!(pii.contains(1.0).0, vec![true, false]);
-        assert_eq!(pii.contains(2.0).0, vec![false, true]);
+        // TEST-CHANGE (1qj7z): endpoint accessors can return typed temporal
+        // indexes; numeric results and point membership are unchanged.
+        Python::attach(|py| {
+            assert_eq!(pii.left(py).unwrap().bind(py).len().unwrap(), 2);
+            assert_eq!(pii.right(py).unwrap().bind(py).len().unwrap(), 2);
+            assert_eq!(pii.mid(py).unwrap().bind(py).len().unwrap(), 2);
+            assert_eq!(
+                pii.contains(&1.0_f64.into_bound_py_any(py).unwrap())
+                    .unwrap()
+                    .0,
+                vec![true, false]
+            );
+            assert_eq!(
+                pii.contains(&2.0_f64.into_bound_py_any(py).unwrap())
+                    .unwrap()
+                    .0,
+                vec![false, true]
+            );
+        });
         assert_eq!(pii.to_rust().get_loc(1.0).unwrap(), 0);
 
         let converted = pii.to_rust();

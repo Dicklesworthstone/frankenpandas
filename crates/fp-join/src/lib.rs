@@ -1121,7 +1121,7 @@ fn scalar_to_key_component(s: &fp_types::Scalar) -> JoinKeyComponent {
             JoinKeyComponent::Present(IndexLabel::Period(*value))
         }
         fp_types::Scalar::Interval(value) => {
-            JoinKeyComponent::Present(IndexLabel::Interval(*value))
+            JoinKeyComponent::Present(IndexLabel::Interval(value.clone()))
         }
         fp_types::Scalar::Object(object @ fp_types::ObjectValue::Bytes(_)) => {
             JoinKeyComponent::Present(IndexLabel::Object(object.clone()))

@@ -22060,6 +22060,8 @@ pub struct IntervalIndex {
     values: Vec<Interval>,
     closed: IntervalClosed,
     name: Option<LabelName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    temporal_kind: Option<fp_types::TemporalIntervalKind>,
 }
 
 impl IntervalIndex {
@@ -22067,10 +22069,14 @@ impl IntervalIndex {
     #[must_use]
     pub fn new(values: Vec<Interval>) -> Self {
         let closed = values.first().map_or(IntervalClosed::Right, |iv| iv.closed);
+        let temporal_kind = values
+            .iter()
+            .find_map(|iv| iv.temporal.as_ref().map(|value| value.kind.clone()));
         Self {
             values,
             closed,
             name: None,
+            temporal_kind,
         }
     }
 
@@ -22081,10 +22087,14 @@ impl IntervalIndex {
         closed: IntervalClosed,
         name: Option<String>,
     ) -> Self {
+        let temporal_kind = values
+            .iter()
+            .find_map(|iv| iv.temporal.as_ref().map(|value| value.kind.clone()));
         Self {
             values,
             closed,
             name: name.map(LabelName::from),
+            temporal_kind,
         }
     }
 
@@ -22106,6 +22116,7 @@ impl IntervalIndex {
             values,
             closed,
             name: None,
+            temporal_kind: None,
         })
     }
 
@@ -22120,6 +22131,7 @@ impl IntervalIndex {
             values,
             closed,
             name: None,
+            temporal_kind: None,
         }
     }
 
@@ -22148,6 +22160,7 @@ impl IntervalIndex {
             values,
             closed,
             name: None,
+            temporal_kind: None,
         })
     }
 
@@ -22169,6 +22182,74 @@ impl IntervalIndex {
             values,
             closed: closed_val,
             name: None,
+            temporal_kind: None,
+        })
+    }
+
+    /// Construct exact timestamp/duration intervals from nanosecond breaks.
+    /// Empty input and a single break yield a typed empty index.
+    pub fn from_temporal_breaks(
+        breaks: &[i64],
+        kind: fp_types::TemporalIntervalKind,
+        closed: IntervalClosed,
+    ) -> Result<Self, IndexError> {
+        let values = breaks
+            .windows(2)
+            .map(|pair| {
+                match &kind {
+                    fp_types::TemporalIntervalKind::Datetime { tz } => {
+                        Interval::datetime(pair[0], pair[1], tz.clone(), closed)
+                    }
+                    fp_types::TemporalIntervalKind::Timedelta => {
+                        Interval::timedelta(pair[0], pair[1], closed)
+                    }
+                }
+                .map_err(|error| IndexError::InvalidArgument(error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            values,
+            closed,
+            name: None,
+            temporal_kind: Some(kind),
+        })
+    }
+
+    /// Construct exact timestamp/duration intervals from paired arrays.
+    pub fn from_temporal_arrays(
+        left: &[i64],
+        right: &[i64],
+        kind: fp_types::TemporalIntervalKind,
+        closed: IntervalClosed,
+    ) -> Result<Self, IndexError> {
+        if left.len() != right.len() {
+            return Err(IndexError::LengthMismatch {
+                expected: left.len(),
+                actual: right.len(),
+                context: "IntervalIndex.from_arrays left and right arrays must have equal length"
+                    .to_owned(),
+            });
+        }
+        let values = left
+            .iter()
+            .zip(right)
+            .map(|(&left, &right)| {
+                match &kind {
+                    fp_types::TemporalIntervalKind::Datetime { tz } => {
+                        Interval::datetime(left, right, tz.clone(), closed)
+                    }
+                    fp_types::TemporalIntervalKind::Timedelta => {
+                        Interval::timedelta(left, right, closed)
+                    }
+                }
+                .map_err(|error| IndexError::InvalidArgument(error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            values,
+            closed,
+            name: None,
+            temporal_kind: Some(kind),
         })
     }
 
@@ -22245,7 +22326,15 @@ impl IntervalIndex {
 
     #[must_use]
     pub fn dtype(&self) -> String {
-        format!("interval[float64, {}]", self.closed)
+        let subtype = self.temporal_kind.as_ref().map_or_else(
+            || {
+                self.values
+                    .first()
+                    .map_or_else(|| "float64".to_owned(), Interval::subtype_name)
+            },
+            fp_types::TemporalIntervalKind::subtype_name,
+        );
+        format!("interval[{subtype}, {}]", self.closed)
     }
 
     #[must_use]
@@ -22292,45 +22381,75 @@ impl IntervalIndex {
             values: self
                 .values
                 .iter()
-                .copied()
+                .cloned()
                 .filter(|iv| !iv.left.is_nan() && !iv.right.is_nan())
                 .collect(),
             closed: self.closed,
             name: self.name.clone(),
+            temporal_kind: self.temporal_kind.clone(),
+        }
+    }
+
+    fn endpoints(&self, right: bool, midpoint: bool) -> Index {
+        let labels = self
+            .values
+            .iter()
+            .map(|interval| {
+                if let Some(value) = &interval.temporal {
+                    let nanos = if midpoint {
+                        interval.temporal_mid().unwrap_or(i64::MIN)
+                    } else if right {
+                        value.right
+                    } else {
+                        value.left
+                    };
+                    match value.kind {
+                        fp_types::TemporalIntervalKind::Datetime { .. } => {
+                            IndexLabel::Datetime64(nanos)
+                        }
+                        fp_types::TemporalIntervalKind::Timedelta => IndexLabel::Timedelta64(nanos),
+                    }
+                } else {
+                    let value = if midpoint {
+                        interval.mid()
+                    } else if right {
+                        interval.right
+                    } else {
+                        interval.left
+                    };
+                    IndexLabel::Float64(OrderedF64(value))
+                }
+            })
+            .collect();
+        let declared = self.temporal_kind.as_ref().map(|kind| match kind {
+            fp_types::TemporalIntervalKind::Datetime { .. } => DeclaredDtype::Datetime64,
+            fp_types::TemporalIntervalKind::Timedelta => DeclaredDtype::Timedelta64,
+        });
+        let index = Index::new(labels).with_declared_dtype(declared);
+        match &self.temporal_kind {
+            Some(fp_types::TemporalIntervalKind::Datetime { tz: Some(tz) }) => {
+                index.clone().with_tz(Some(tz)).unwrap_or(index)
+            }
+            _ => index,
         }
     }
 
     /// Return an `Index` containing the left endpoints of each interval.
     #[must_use]
     pub fn left(&self) -> Index {
-        let labels = self
-            .values
-            .iter()
-            .map(|iv| IndexLabel::Float64(OrderedF64(iv.left)))
-            .collect();
-        Index::new(labels)
+        self.endpoints(false, false)
     }
 
     /// Return an `Index` containing the right endpoints of each interval.
     #[must_use]
     pub fn right(&self) -> Index {
-        let labels = self
-            .values
-            .iter()
-            .map(|iv| IndexLabel::Float64(OrderedF64(iv.right)))
-            .collect();
-        Index::new(labels)
+        self.endpoints(true, false)
     }
 
     /// Return an `Index` containing the midpoint `(left + right) / 2` of each interval.
     #[must_use]
     pub fn mid(&self) -> Index {
-        let labels = self
-            .values
-            .iter()
-            .map(|iv| IndexLabel::Float64(OrderedF64(iv.mid())))
-            .collect();
-        Index::new(labels)
+        self.endpoints(false, true)
     }
 
     /// Return an `Index` containing the length `right - left` of each interval.
@@ -22339,9 +22458,19 @@ impl IntervalIndex {
         let labels = self
             .values
             .iter()
-            .map(|iv| IndexLabel::Float64(OrderedF64(iv.length())))
+            .map(|iv| {
+                if iv.temporal.is_some() {
+                    IndexLabel::Timedelta64(iv.temporal_length().unwrap_or(i64::MIN))
+                } else {
+                    IndexLabel::Float64(OrderedF64(iv.length()))
+                }
+            })
             .collect();
-        Index::new(labels)
+        Index::new(labels).with_declared_dtype(
+            self.temporal_kind
+                .as_ref()
+                .map(|_| DeclaredDtype::Timedelta64),
+        )
     }
 
     /// True if any two intervals in the index overlap.
@@ -22373,6 +22502,39 @@ impl IntervalIndex {
         self.values.iter().map(|iv| iv.contains(point)).collect()
     }
 
+    #[must_use]
+    pub fn contains_temporal(
+        &self,
+        point: i64,
+        kind: &fp_types::TemporalIntervalKind,
+    ) -> Vec<bool> {
+        self.values
+            .iter()
+            .map(|iv| iv.contains_temporal(point, kind))
+            .collect()
+    }
+
+    pub fn get_loc_temporal(
+        &self,
+        point: i64,
+        kind: &fp_types::TemporalIntervalKind,
+    ) -> Result<usize, IndexError> {
+        let mut found = None;
+        for (position, interval) in self.values.iter().enumerate() {
+            if interval.contains_temporal(point, kind) {
+                if found.is_some() {
+                    return Err(IndexError::InvalidArgument(format!(
+                        "point {point} overlaps multiple intervals"
+                    )));
+                }
+                found = Some(position);
+            }
+        }
+        found.ok_or_else(|| {
+            IndexError::InvalidArgument(format!("point {point} not found in IntervalIndex"))
+        })
+    }
+
     /// Return the integer position of the interval containing the query scalar point.
     ///
     /// # Errors
@@ -22402,11 +22564,7 @@ impl IntervalIndex {
     pub fn get_loc_interval(&self, target: &Interval) -> Result<usize, IndexError> {
         self.values
             .iter()
-            .position(|iv| {
-                OrderedF64(iv.left) == OrderedF64(target.left)
-                    && OrderedF64(iv.right) == OrderedF64(target.right)
-                    && iv.closed == target.closed
-            })
+            .position(|iv| iv.key() == target.key())
             .ok_or_else(|| {
                 IndexError::InvalidArgument(format!(
                     "interval {target:?} not found in IntervalIndex"
@@ -22426,12 +22584,13 @@ impl IntervalIndex {
         let values = self
             .values
             .iter()
-            .map(|iv| Interval::new(iv.left, iv.right, closed))
+            .map(|iv| iv.with_closed(closed))
             .collect();
         Self {
             values,
             closed,
             name: self.name.clone(),
+            temporal_kind: self.temporal_kind.clone(),
         }
     }
 
@@ -22458,10 +22617,7 @@ impl IntervalIndex {
         }
         for i in 0..len {
             for j in (i + 1)..len {
-                if OrderedF64(self.values[i].left) == OrderedF64(self.values[j].left)
-                    && OrderedF64(self.values[i].right) == OrderedF64(self.values[j].right)
-                    && self.values[i].closed == self.values[j].closed
-                {
+                if self.values[i].key() == self.values[j].key() {
                     return false;
                 }
             }
@@ -22475,11 +22631,7 @@ impl IntervalIndex {
             return true;
         }
         for w in self.values.windows(2) {
-            let left_cmp = OrderedF64(w[0].left).cmp(&OrderedF64(w[1].left));
-            if left_cmp.is_gt() {
-                return false;
-            }
-            if left_cmp.is_eq() && OrderedF64(w[0].right).cmp(&OrderedF64(w[1].right)).is_gt() {
+            if w[0].cmp(&w[1]).is_gt() {
                 return false;
             }
         }
@@ -22492,11 +22644,7 @@ impl IntervalIndex {
             return true;
         }
         for w in self.values.windows(2) {
-            let left_cmp = OrderedF64(w[0].left).cmp(&OrderedF64(w[1].left));
-            if left_cmp.is_lt() {
-                return false;
-            }
-            if left_cmp.is_eq() && OrderedF64(w[0].right).cmp(&OrderedF64(w[1].right)).is_lt() {
+            if w[0].cmp(&w[1]).is_lt() {
                 return false;
             }
         }
@@ -22520,7 +22668,7 @@ impl IntervalIndex {
                 length: self.values.len(),
             });
         }
-        Ok(self.values[pos as usize])
+        Ok(self.values[pos as usize].clone())
     }
 
     #[must_use]
@@ -22531,6 +22679,7 @@ impl IntervalIndex {
             values: self.values[start..end].to_vec(),
             closed: self.closed,
             name: self.name.clone(),
+            temporal_kind: self.temporal_kind.clone(),
         }
     }
 
@@ -22559,12 +22708,13 @@ impl IntervalIndex {
                     length: self.values.len(),
                 });
             }
-            values.push(self.values[idx]);
+            values.push(self.values[idx].clone());
         }
         Ok(Self {
             values,
             closed: self.closed,
             name: self.name.clone(),
+            temporal_kind: self.temporal_kind.clone(),
         })
     }
 
@@ -22634,8 +22784,8 @@ impl IntervalIndex {
     #[must_use]
     pub fn groupby_positions(&self) -> HashMap<Interval, Vec<usize>> {
         let mut groups = HashMap::<Interval, Vec<usize>>::new();
-        for (position, &interval) in self.values.iter().enumerate() {
-            groups.entry(interval).or_default().push(position);
+        for (position, interval) in self.values.iter().enumerate() {
+            groups.entry(interval.clone()).or_default().push(position);
         }
         groups
     }

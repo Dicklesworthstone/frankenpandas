@@ -2341,7 +2341,7 @@ fn scalar_to_index_label(value: &Scalar) -> Result<IndexLabel, FrameError> {
         // PeriodIndex (45fzr).
         Scalar::Period(period) => Ok(IndexLabel::Period(*period)),
         // An interval too: an IntervalIndex (it was refused; l0cqv).
-        Scalar::Interval(interval) => Ok(IndexLabel::Interval(*interval)),
+        Scalar::Interval(interval) => Ok(IndexLabel::Interval(interval.clone())),
         Scalar::Null(_) => Err(FrameError::CompatibilityRejected(
             "set_index does not support missing label values".to_owned(),
         )),
@@ -2556,7 +2556,7 @@ fn scalar_to_value_counts_index_label(value: &Scalar) -> IndexLabel {
         Scalar::Period(period) => IndexLabel::Period(*period),
         // An interval labels as itself: value_counts(bins=) / groupby over
         // pd.cut answer an IntervalIndex (it was its text; c27hq).
-        Scalar::Interval(interval) => IndexLabel::Interval(*interval),
+        Scalar::Interval(interval) => IndexLabel::Interval(interval.clone()),
         // An object cell labels as itself (value_counts of s.dt.date; fvsao.66).
         Scalar::Object(object) => IndexLabel::Object(object.clone()),
         // Typed null labels (br-frankenpandas-8m6ay): pandas keeps real
@@ -4120,7 +4120,7 @@ enum ScalarKey<'a> {
     Timedelta64(i64),
     Datetime64(i64),
     Period(i64),
-    Interval(u64, u64, fp_types::IntervalClosed),
+    Interval(fp_types::IntervalKey),
     /// An object cell (a list, a host value), by its own hash and equality.
     Object(&'a fp_types::ObjectValue),
 }
@@ -4139,11 +4139,7 @@ impl std::hash::Hash for ScalarKey<'_> {
             | Self::Period(value) => value.hash(state),
             Self::FloatBits(bits) => spread_float_bits(*bits).hash(state),
             Self::Utf8(text) => text.hash(state),
-            Self::Interval(left, right, closed) => {
-                spread_float_bits(*left).hash(state);
-                spread_float_bits(*right).hash(state);
-                closed.hash(state);
-            }
+            Self::Interval(key) => key.hash(state),
             Self::Object(object) => object.hash(state),
         }
     }
@@ -4239,11 +4235,7 @@ fn scalar_key_allow_missing(value: &Scalar) -> ScalarKey<'_> {
                 ScalarKey::Period(p.ordinal)
             }
         }
-        Scalar::Interval(interval) => ScalarKey::Interval(
-            interval.left.to_bits(),
-            interval.right.to_bits(),
-            interval.closed,
-        ),
+        Scalar::Interval(interval) => ScalarKey::Interval(interval.key()),
         Scalar::Object(object) => ScalarKey::Object(object),
     }
 }
@@ -4328,7 +4320,7 @@ struct IsinIndex<'a> {
     timedeltas: FxHashSet<i64>,
     datetimes: FxHashSet<i64>,
     periods: FxHashSet<i64>,
-    intervals: FxHashSet<(u64, u64, fp_types::IntervalClosed)>,
+    intervals: FxHashSet<fp_types::IntervalKey>,
     objects: FxHashSet<&'a fp_types::ObjectValue>,
     // Per br-frankenpandas: pandas isin matches a missing value ONLY against a
     // test value of the SAME missing kind — None (Null) ≠ np.nan (NaN) ≠ NaT.
@@ -4394,11 +4386,7 @@ impl<'a> IsinIndex<'a> {
                     idx.periods.insert(t.ordinal);
                 }
                 Scalar::Interval(interval) => {
-                    idx.intervals.insert((
-                        interval.left.to_bits(),
-                        interval.right.to_bits(),
-                        interval.closed,
-                    ));
+                    idx.intervals.insert(interval.key());
                 }
                 Scalar::Object(object) => {
                     idx.objects.insert(object);
@@ -4470,11 +4458,7 @@ impl<'a> IsinIndex<'a> {
             Scalar::Timedelta64(t) => self.timedeltas.contains(t),
             Scalar::Datetime64(t) => self.datetimes.contains(t),
             Scalar::Period(t) => self.periods.contains(&t.ordinal),
-            Scalar::Interval(interval) => self.intervals.contains(&(
-                interval.left.to_bits(),
-                interval.right.to_bits(),
-                interval.closed,
-            )),
+            Scalar::Interval(interval) => self.intervals.contains(&interval.key()),
             Scalar::Object(object) => self.objects.contains(object),
             Scalar::Null(_) => false,
         }
@@ -4591,7 +4575,7 @@ enum ModeKey<'a> {
     Timedelta(i64),
     Datetime(i64),
     Period(i64),
-    Interval(u64, u64, fp_types::IntervalClosed),
+    Interval(fp_types::IntervalKey),
     Object(&'a fp_types::ObjectValue),
 }
 
@@ -4618,11 +4602,7 @@ fn mode_key(scalar: &Scalar) -> ModeKey<'_> {
         Scalar::Timedelta64(ns) => ModeKey::Timedelta(*ns),
         Scalar::Datetime64(ns) => ModeKey::Datetime(*ns),
         Scalar::Period(p) => ModeKey::Period(p.ordinal),
-        Scalar::Interval(interval) => ModeKey::Interval(
-            interval.left.to_bits(),
-            interval.right.to_bits(),
-            interval.closed,
-        ),
+        Scalar::Interval(interval) => ModeKey::Interval(interval.key()),
         Scalar::Object(object) => ModeKey::Object(object),
     }
 }
@@ -5479,10 +5459,7 @@ fn scalar_key_cmp(a: &ScalarKey<'_>, b: &ScalarKey<'_>) -> Ordering {
         (Timedelta64(a_val), Timedelta64(b_val)) => a_val.cmp(b_val),
         (Datetime64(a_val), Datetime64(b_val)) => a_val.cmp(b_val),
         (Period(a_val), Period(b_val)) => a_val.cmp(b_val),
-        (Interval(al, ar, ac), Interval(bl, br, bc)) => f64::from_bits(*al)
-            .total_cmp(&f64::from_bits(*bl))
-            .then_with(|| f64::from_bits(*ar).total_cmp(&f64::from_bits(*br)))
-            .then_with(|| ac.cmp(bc)),
+        (Interval(a), Interval(b)) => a.cmp(b),
         (Bool(a_val), Int64(b_val)) => {
             let ord = i64::from(*a_val).cmp(b_val);
             if ord == Ordering::Equal {
@@ -5537,8 +5514,8 @@ fn scalar_key_cmp(a: &ScalarKey<'_>, b: &ScalarKey<'_>) -> Ordering {
         (ScalarKey::Object(a_val), ScalarKey::Object(b_val)) => a_val.cmp(b_val),
         (ScalarKey::Object(_), _) => Ordering::Greater,
         (_, ScalarKey::Object(_)) => Ordering::Less,
-        (Interval(_, _, _), _) => Ordering::Greater,
-        (_, Interval(_, _, _)) => Ordering::Less,
+        (Interval(_), _) => Ordering::Greater,
+        (_, Interval(_)) => Ordering::Less,
         (Timedelta64(_), _) => Ordering::Greater,
         (_, Timedelta64(_)) => Ordering::Less,
         (Datetime64(_), _) => Ordering::Greater,
@@ -5758,7 +5735,7 @@ fn index_label_to_scalar(label: &IndexLabel) -> Scalar {
         // is a period column (45fzr).
         IndexLabel::Period(period) => Scalar::Period(*period),
         // An interval label is its interval again (c27hq).
-        IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+        IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
         // The natural bijection: a typed-null label round-trips to the
         // same-kind missing scalar.
         IndexLabel::Null(kind) => Scalar::Null(*kind),
@@ -8881,7 +8858,7 @@ fn interval_slice_positions(
     let intervals: Vec<fp_types::Interval> = labels
         .iter()
         .map(|label| match label {
-            IndexLabel::Interval(interval) => Some(*interval),
+            IndexLabel::Interval(interval) => Some(interval.clone()),
             _ => None,
         })
         .collect::<Option<_>>()?;
@@ -51909,10 +51886,7 @@ fn rank_total_cmp(left: &Scalar, right: &Scalar) -> Ordering {
             (Scalar::Datetime64(a), Scalar::Datetime64(b))
             | (Scalar::Timedelta64(a), Scalar::Timedelta64(b)) => a.cmp(b),
             (Scalar::Period(a), Scalar::Period(b)) => (a.freq, a.ordinal).cmp(&(b.freq, b.ordinal)),
-            (Scalar::Interval(a), Scalar::Interval(b)) => a
-                .left
-                .total_cmp(&b.left)
-                .then_with(|| a.right.total_cmp(&b.right)),
+            (Scalar::Interval(a), Scalar::Interval(b)) => a.cmp(b),
             (Scalar::Object(a), Scalar::Object(b)) => a.cmp(b),
             _ => left
                 .to_f64()
@@ -52492,7 +52466,7 @@ impl SeriesGroupBy<'_> {
             // reach here (their rows are dropped), so this is not the
             // null path.
             Scalar::Period(period) => IndexLabel::Period(*period),
-            Scalar::Interval(interval) => IndexLabel::Interval(*interval),
+            Scalar::Interval(interval) => IndexLabel::Interval(interval.clone()),
             other => IndexLabel::Utf8(format!("{other:?}")),
         }
     }
@@ -77079,7 +77053,7 @@ impl BinCategories {
 
     fn scalar(&self, bin: usize) -> Scalar {
         match self {
-            Self::Intervals(intervals) => Scalar::Interval(intervals[bin]),
+            Self::Intervals(intervals) => Scalar::Interval(intervals[bin].clone()),
             Self::Labels(labels) => Scalar::Utf8(labels[bin].clone()),
         }
     }
@@ -77162,7 +77136,7 @@ fn binned_categorical(
             DType::Interval,
             bins.map(|bin| bin.and_then(|bin| i32::try_from(bin).ok()).unwrap_or(-1))
                 .collect(),
-            intervals.iter().copied().map(Scalar::Interval).collect(),
+            intervals.iter().cloned().map(Scalar::Interval).collect(),
         ),
         BinCategories::Labels(labels) => {
             let bins: Vec<Option<usize>> = bins.collect();
@@ -78090,7 +78064,7 @@ pub fn index_to_frame(index: &Index, name: Option<&str>) -> Result<DataFrame, Fr
             IndexLabel::Datetime64(ns) => Scalar::Utf8(format_datetime_ns(*ns)),
             IndexLabel::Object(object) => Scalar::Object(object.clone()),
             IndexLabel::Period(period) => Scalar::Period(*period),
-            IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+            IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
             // Typed-null label round-trips to the same-kind missing scalar.
             IndexLabel::Null(kind) => Scalar::Null(*kind),
         })
@@ -78121,7 +78095,7 @@ pub fn index_to_series(index: &Index, name: Option<&str>) -> Result<Series, Fram
             IndexLabel::Datetime64(ns) => Scalar::Utf8(format_datetime_ns(*ns)),
             IndexLabel::Object(object) => Scalar::Object(object.clone()),
             IndexLabel::Period(period) => Scalar::Period(*period),
-            IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+            IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
             // Typed-null label round-trips to the same-kind missing scalar.
             IndexLabel::Null(kind) => Scalar::Null(*kind),
         })
@@ -85044,7 +85018,7 @@ impl DataFrame {
             IndexLabel::Datetime64(ns) => Scalar::Datetime64(*ns),
             IndexLabel::Object(object) => Scalar::Object(object.clone()),
             IndexLabel::Period(period) => Scalar::Period(*period),
-            IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+            IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
             // Typed-null label round-trips to the same-kind missing scalar.
             IndexLabel::Null(kind) => Scalar::Null(*kind),
         }
@@ -91235,8 +91209,10 @@ impl DataFrame {
                 }
                 Scalar::Interval(value) => {
                     mix_digest(state, 8);
-                    mix_digest(state, value.left.to_bits());
-                    mix_digest(state, value.right.to_bits());
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = rustc_hash::FxHasher::default();
+                    value.hash(&mut hasher);
+                    mix_digest(state, hasher.finish());
                 }
                 Scalar::Object(value) => {
                     mix_digest(state, 9);
@@ -92485,7 +92461,7 @@ impl DataFrame {
                                 Scalar::Datetime64(v) => IndexLabel::Datetime64(*v),
                                 Scalar::Period(v) => IndexLabel::Period(*v),
                                 Scalar::Interval(interval) => {
-                                    IndexLabel::Utf8(format!("{interval}"))
+                                    IndexLabel::Interval(interval.clone())
                                 }
                                 Scalar::Object(object) => IndexLabel::Object(object.clone()),
                             })
@@ -97543,7 +97519,7 @@ impl DataFrame {
                     IndexLabel::Datetime64(ns) => Scalar::Utf8(format_datetime_ns(*ns)),
                     IndexLabel::Object(object) => Scalar::Object(object.clone()),
                     IndexLabel::Period(period) => Scalar::Period(*period),
-                    IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+                    IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
                     IndexLabel::Null(kind) => Scalar::Null(*kind),
                 });
                 for col_vals in &col_values {
@@ -104538,7 +104514,7 @@ impl DataFrame {
                         IndexLabel::Datetime64(ns) => Scalar::Utf8(format_datetime_ns(*ns)),
                         IndexLabel::Object(object) => Scalar::Object(object.clone()),
                         IndexLabel::Period(period) => Scalar::Period(*period),
-                        IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+                        IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
                         IndexLabel::Null(kind) => Scalar::Null(*kind),
                     })
                     .collect();
@@ -118788,7 +118764,7 @@ impl DataFrameGroupBy<'_> {
             // its text, and a groupby over pd.cut once printed
             // 'Interval(Interval { .. })', fvsao.54).
             Scalar::Period(period) => IndexLabel::Period(*period),
-            Scalar::Interval(interval) => IndexLabel::Interval(*interval),
+            Scalar::Interval(interval) => IndexLabel::Interval(interval.clone()),
         }
     }
 
@@ -125641,7 +125617,7 @@ impl DataFrameGroupBy<'_> {
             // A period is its own label (45fzr), an interval too (c27hq; it
             // labelled its text).
             Scalar::Period(period) => IndexLabel::Period(*period),
-            Scalar::Interval(interval) => IndexLabel::Interval(*interval),
+            Scalar::Interval(interval) => IndexLabel::Interval(interval.clone()),
             other => IndexLabel::Utf8(format!("{other:?}")),
         }
     }

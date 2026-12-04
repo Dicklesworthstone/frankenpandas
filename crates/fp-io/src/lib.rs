@@ -8389,7 +8389,7 @@ fn index_label_to_scalar_value(label: &IndexLabel) -> Scalar {
         IndexLabel::Datetime64(v) => Scalar::Datetime64(*v),
         IndexLabel::Object(object) => Scalar::Object(object.clone()),
         IndexLabel::Period(period) => Scalar::Period(*period),
-        IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+        IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
         // Typed-null label round-trips to the same-kind missing scalar.
         IndexLabel::Null(kind) => Scalar::Null(*kind),
     }
@@ -15462,7 +15462,7 @@ fn scalar_from_index_label(label: &IndexLabel) -> Scalar {
         IndexLabel::Utf8(s) => Scalar::Utf8(s.clone()),
         IndexLabel::Object(object) => Scalar::Object(object.clone()),
         IndexLabel::Period(period) => Scalar::Period(*period),
-        IndexLabel::Interval(interval) => Scalar::Interval(*interval),
+        IndexLabel::Interval(interval) => Scalar::Interval(interval.clone()),
         // Typed-null label round-trips to the same-kind missing scalar.
         IndexLabel::Null(kind) => Scalar::Null(*kind),
         IndexLabel::Timedelta64(v) => {
