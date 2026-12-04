@@ -4,3 +4,4 @@ out/
 engine/target/
 engine/dist/
 .DS_Store
+*.log

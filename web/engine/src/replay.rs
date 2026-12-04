@@ -175,8 +175,10 @@ fn labels_text(labels: &[IndexLabel]) -> Vec<String> {
     labels.iter().map(ToString::to_string).collect()
 }
 
-/// pandas' recorded output, drawn the same way as FrankenPandas' output.
-fn expected_table(p: &Packet) -> Option<Value> {
+/// pandas' recorded output, drawn the same way as FrankenPandas' output. A packet that does not pin
+/// a column order stores its columns as a map; when the names match, they are drawn in the order
+/// FrankenPandas returned, so the two tables line up, and the reply says the order was not recorded.
+fn expected_table(p: &Packet, actual_order: Option<&[String]>) -> Option<Value> {
     if let Some(s) = &p.expected_series {
         return Some(json!({
             "kind": "series",
@@ -186,12 +188,20 @@ fn expected_table(p: &Packet) -> Option<Value> {
         }));
     }
     p.expected_frame.as_ref().map(|f| {
-        let order = order_of(f);
+        let mut order = order_of(f);
+        let pinned = f.column_order.is_some();
+        if let (false, Some(actual)) = (pinned, actual_order) {
+            let mut sorted = actual.to_vec();
+            sorted.sort();
+            if sorted == order {
+                order = actual.to_vec();
+            }
+        }
         let rows = f.index.len();
         let cells: Vec<Vec<Value>> = (0..rows)
             .map(|r| order.iter().map(|c| f.columns[c].get(r).map_or(Value::Null, table::cell)).collect())
             .collect();
-        json!({ "kind": "frame", "index": labels_text(&f.index), "columns": order, "cells": cells })
+        json!({ "kind": "frame", "index": labels_text(&f.index), "columns": order, "cells": cells, "order_recorded": pinned })
     })
 }
 
@@ -250,6 +260,10 @@ pub fn replay(request: &Value) -> Result<Value, String> {
     let p: Packet = serde_json::from_value(raw.clone()).map_err(|e| format!("could not read the packet: {e}"))?;
     let mut ledger = EvidenceLedger::new();
     let result = execute(&p, &mut ledger);
+    let actual_order: Option<Vec<String>> = match &result {
+        Ok(Out::Frame(f)) => Some(f.column_names().into_iter().cloned().collect()),
+        _ => None,
+    };
     let (actual, checks, verdict) = match (&result, &p.expected_error_contains) {
         (Err(msg), Some(want)) => {
             let ok = msg.contains(want.as_str());
@@ -273,7 +287,7 @@ pub fn replay(request: &Value) -> Result<Value, String> {
         "mode": p.mode,
         "operation": p.operation,
         "actual": actual,
-        "expected": expected_table(&p).unwrap_or_else(|| json!({ "kind": "error", "text": p.expected_error_contains })),
+        "expected": expected_table(&p, actual_order.as_deref()).unwrap_or_else(|| json!({ "kind": "error", "text": p.expected_error_contains })),
         "checks": checks,
         "match": verdict,
         "ledger": serde_json::to_value(ledger.records()).unwrap_or(Value::Null),
