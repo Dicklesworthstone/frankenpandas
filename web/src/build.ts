@@ -1,0 +1,158 @@
+// Builds the site into out/: the page, the two engines and the packet corpus (content-hashed), the
+// client bundle with one lazily loaded chunk per figure, fonts, and the files Cloudflare reads.
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { brotliCompressSync, constants } from "node:zlib";
+import { runCommand } from "./client/wasi";
+import { parse } from "./figures/_parse";
+import { tableHtml } from "./figures/_table";
+import { chapters, home, homeNav } from "./home";
+import { origin, shell, type Shell } from "./layout";
+import { selectPackets } from "./packets";
+import { icon } from "./parts";
+import { heroExamples, tables } from "./samples";
+
+const root = resolve(import.meta.dir, "..");
+const out = resolve(root, process.env.OUT_DIR ?? "out");
+rmSync(out, { recursive: true, force: true });
+
+function emit(path: string, data: string | Uint8Array) {
+  const dest = join(out, path);
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, data);
+}
+const hash = (data: string | Uint8Array) => Bun.hash(data).toString(16).padStart(16, "0").slice(0, 10);
+
+/* ---------- The engines ---------- */
+const dist = resolve(root, "engine/dist");
+const engines: Record<string, { url: string; bytes: number; compressed: number }> = {};
+const modules: Record<string, WebAssembly.Module> = {};
+for (const [name, file] of [
+  ["core", "fp-core.wasm"],
+  ["io", "fp-io.wasm"],
+] as const) {
+  const path = join(dist, file);
+  if (!existsSync(path)) throw Error(`${path} is missing: run \`bun run wasm\` first.`);
+  const bytes = readFileSync(path);
+  const url = `/wasm/${file.replace(".wasm", "")}.${hash(bytes)}.wasm`;
+  emit(url, bytes);
+  // What a browser downloads: Cloudflare serves the module brotli-compressed.
+  const compressed = brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } }).length;
+  engines[name] = { url, bytes: bytes.length, compressed };
+  modules[name] = await WebAssembly.compile(bytes);
+}
+
+/* ---------- The hero's first answer, computed now by the same engine ---------- */
+const first = heroExamples[0]!;
+const heroRun = await runCommand(modules.core!, JSON.stringify({ op: "run", tables, ...parse(first.code, Object.keys(tables)) }));
+const heroReply = JSON.parse(heroRun.stdout);
+if (!heroReply.ok) throw Error(`the hero example failed: ${heroReply.error}`);
+const prerendered = { html: tableHtml(heroReply, { maxRows: 12, label: "Notebook cell output" }), ms: heroRun.ms };
+
+/* ---------- The packets the proof figure replays ---------- */
+const packets = JSON.stringify(selectPackets());
+const packetsUrl = `/data/packets.${hash(packets)}.json`;
+emit(packetsUrl, packets);
+
+/* ---------- Styles ---------- */
+const css = readFileSync(join(root, "static/home.css"), "utf8");
+const homeCss = `/home.${hash(css)}.css`;
+emit(homeCss, css);
+const versions = new Map<string, string>();
+function asset(file: string) {
+  if (!versions.has(file)) versions.set(file, `${file}?v=${hash(readFileSync(join(root, "static", file)))}`);
+  return versions.get(file)!;
+}
+
+/* ---------- Scripts ---------- */
+// Each module in src/figures/ draws the figure of the same name, except lib.ts, tests and files
+// whose names start with an underscore.
+const figureDir = join(root, "src/figures");
+const figureNames = readdirSync(figureDir)
+  .filter((f) => f.endsWith(".ts") && !f.startsWith("_") && f !== "lib.ts" && !f.endsWith(".test.ts"))
+  .map((f) => f.slice(0, -3))
+  .sort();
+const figuresModule = `export const figures = {\n${figureNames.map((n) => `  ${JSON.stringify(n)}: () => import(${JSON.stringify(join(figureDir, `${n}.ts`))}),`).join("\n")}\n};\n`;
+const bundle = await Bun.build({
+  plugins: [
+    {
+      name: "figures",
+      setup(b) {
+        b.onResolve({ filter: /^virtual:figures$/ }, () => ({ path: "virtual:figures", namespace: "figures" }));
+        b.onLoad({ filter: /.*/, namespace: "figures" }, () => ({ contents: figuresModule, loader: "js" }));
+      },
+    },
+  ],
+  entrypoints: [join(root, "src/client/home.ts")],
+  target: "browser",
+  format: "esm",
+  splitting: true,
+  minify: true,
+  naming: { entry: "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
+  define: {
+    FP_ENGINES: JSON.stringify(engines),
+    FP_PACKETS: JSON.stringify(packetsUrl),
+  },
+});
+if (!bundle.success) throw new AggregateError(bundle.logs, "The figures did not bundle");
+let client = "";
+for (const file of bundle.outputs) {
+  const path = `/assets/${file.path.replace(/^\.?\//, "")}`;
+  if (file.kind === "entry-point") client = path;
+  emit(path, new Uint8Array(await file.arrayBuffer()));
+}
+
+/* ---------- Pages ---------- */
+function share(alt: string): Shell["share"] {
+  const file = (n: string) => {
+    const path = `/media/share/${n}.jpg`;
+    const disk = join(root, path);
+    return existsSync(disk) ? `${path}?v=${hash(readFileSync(disk))}` : undefined;
+  };
+  return { src: file("home") ?? "/media/share/home.jpg", wide: file("home-wide"), alt };
+}
+const shareAlt = "The FrankenPandas mark, a small stitched table, beside the headline: pandas, rebuilt in safe Rust.";
+const js = `<script>document.documentElement.classList.add("js")</script>`;
+const head = `${js}<link rel="stylesheet" href="${homeCss}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`;
+emit(
+  "index.html",
+  shell({ path: "/", title: "FrankenPandas · pandas, rebuilt in safe Rust", body: home(prerendered), nav: homeNav, head, share: share(shareAlt), version: asset }),
+);
+emit(
+  "404.html",
+  shell({
+    path: "/404/",
+    title: "Page not found",
+    share: share(shareAlt),
+    body: `<section class="missing-page"><div class="wrap"><p class="kick" data-tone="gold"><span class="dot" aria-hidden="true"></span>KeyError</p><h1 class="d2">This label is <em class="g">not in the index</em>.</h1><p class="lede">The address you followed does not match a page here. Nothing aligned with it, so you got NaN.</p><div class="cta"><a class="btn go" href="/">Go to the overview${icon("right")}</a></div></div></section>`,
+    nav: chapters.map((c) => `<a href="/#${c.id}" data-tone="${c.tone}"><span class="dot" aria-hidden="true"></span>${c.label}</a>`).join(""),
+    head: `${js}<link rel="stylesheet" href="${homeCss}">`,
+    solid: true,
+    version: asset,
+  }),
+);
+
+/* ---------- Files ---------- */
+cpSync(join(root, "static"), out, { recursive: true, filter: (from) => !from.endsWith("home.css") });
+if (existsSync(join(root, "media"))) cpSync(join(root, "media"), join(out, "media"), { recursive: true });
+for (const [font, pkg, file] of [
+  ["inter-latin", "inter", "inter-latin-opsz-normal"],
+  ["mono-latin", "jetbrains-mono", "jetbrains-mono-latin-wght-normal"],
+] as const) {
+  const dir = join(root, "node_modules/@fontsource-variable", pkg);
+  emit(`fonts/${font}.woff2`, readFileSync(join(dir, "files", `${file}.woff2`)));
+  if (!existsSync(join(out, `fonts/${pkg}-license.txt`))) emit(`fonts/${pkg}-license.txt`, readFileSync(join(dir, "LICENSE")));
+}
+emit("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/</loc></url></urlset>`);
+emit("robots.txt", `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
+emit(
+  "_headers",
+  ["/assets/*", "/fonts/*", "/wasm/*", "/data/*", "/home.*"].map((p) => `${p}\n  Cache-Control: public, max-age=31536000, immutable\n`).join("") +
+    // Cross-origin isolation gives the figures a finer clock (5 µs instead of 100 µs) for the timings
+    // they print. Everything the page loads is same-origin, so nothing is blocked by it.
+    `/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n`,
+);
+const kb = (n: number) => `${(n / 1e6).toFixed(2)} MB`;
+console.log(
+  `Built ${out}\n  engines: core ${kb(engines.core!.bytes)} (${kb(engines.core!.compressed)} br), io ${kb(engines.io!.bytes)} (${kb(engines.io!.compressed)} br)\n  packets: ${packetsUrl} (${(packets.length / 1e3).toFixed(0)} KB)\n  client: ${client}; hero prerendered in ${heroRun.ms.toFixed(1)} ms`,
+);

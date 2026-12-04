@@ -1,0 +1,25 @@
+{
+  "name": "frankenpandas-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "bash engine/build.sh",
+    "bench": "python3 tools/bench.py",
+    "build": "bun src/build.ts && bun src/check.ts",
+    "dev": "bun run build && bun src/serve.ts",
+    "serve": "bun src/serve.ts",
+    "test": "tsc && bun test src",
+    "share": "bun src/share.ts",
+    "deploy": "bun run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "@fontsource-variable/jetbrains-mono": "5.2.8"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "playwright-core": "1.65.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.166.0"
+  }
+}

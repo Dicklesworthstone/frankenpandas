@@ -1,0 +1,119 @@
+// Shared by the figures: a small element builder, engine output as a table, a highlighter for one
+// line of pandas, a segmented control, and a status line.
+import { tableHtml, type Out, type TableOpts } from "./_table";
+
+export type { Cell, FrameOut, Out, ScalarOut, SeriesOut } from "./_table";
+
+type Child = Node | string | number | null | undefined | false;
+type Attrs = Record<string, string | number | boolean | null | undefined | ((e: Event) => void)>;
+
+export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (typeof v === "function") el.addEventListener(k.replace(/^on/, ""), v);
+    else if (k === "class") el.className = String(v);
+    else if (k === "html") el.innerHTML = String(v);
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const c of children) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+
+const svgNS = "http://www.w3.org/2000/svg";
+export function s<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, ...children: (Node | string)[]): SVGElementTagNameMap[K] {
+  const el = document.createElementNS(svgNS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  for (const c of children) el.append(c);
+  return el;
+}
+
+// Browsers coarsen their clocks: to 5 to 20 µs on a cross-origin-isolated page (this site sends the
+// headers for it), to 100 µs otherwise. A reading below one tick is reported as such, not as a number.
+const tick = typeof crossOriginIsolated !== "undefined" && !crossOriginIsolated ? 0.1 : 0.02;
+export const ms = (x: number) =>
+  x < tick ? `under ${tick >= 0.1 ? "0.1 ms" : "20 µs"}` : x < 1 ? `${Math.round(x * 1000)} µs` : x < 10 ? `${x.toFixed(1)} ms` : `${Math.round(x)} ms`;
+
+/** Engine output as a table element (see _table.ts). */
+export function table(out: Out, opts: TableOpts = {}): HTMLElement {
+  const holder = document.createElement("div");
+  holder.innerHTML = tableHtml(out, opts);
+  return holder.firstElementChild as HTMLElement;
+}
+
+/** One line of pandas, highlighted: strings, numbers, keywords, keyword arguments, method names. */
+export function highlight(code: string): string {
+  const esc = (x: string) => x.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const re = /("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|(\b\d+(?:\.\d+)?\b)|(\b(?:True|False|None)\b)|(\.)([A-Za-z_]\w*)|([A-Za-z_]\w*)(?=\s*=(?!=))|([A-Za-z_]\w*)|([^\w\s"'])/g;
+  let out = "";
+  let last = 0;
+  for (const m of code.matchAll(re)) {
+    out += esc(code.slice(last, m.index));
+    last = m.index! + m[0].length;
+    if (m[1]) out += `<span class="s">${esc(m[1])}</span>`;
+    else if (m[2]) out += `<span class="nu">${m[2]}</span>`;
+    else if (m[3]) out += `<span class="k">${m[3]}</span>`;
+    else if (m[4]) out += `<span class="p">.</span><span class="m">${esc(m[5]!)}</span>`;
+    else if (m[6]) out += `<span class="kw">${esc(m[6])}</span>`;
+    else if (m[7]) out += `<span class="v">${esc(m[7])}</span>`;
+    else out += `<span class="p">${esc(m[8]!)}</span>`;
+  }
+  return out + esc(code.slice(last));
+}
+
+/** A segmented control (radio group with arrow-key movement). */
+export function segmented<T extends string>(label: string, options: { value: T; label: string }[], value: T, onChange: (v: T) => void) {
+  const group = h("div", { class: "seg", role: "radiogroup", "aria-label": label });
+  const buttons = options.map((o) =>
+    h("button", { type: "button", role: "radio", "aria-checked": String(o.value === value), tabindex: o.value === value ? 0 : -1, onclick: () => pick(o.value) }, o.label),
+  );
+  function pick(v: T, focus = false) {
+    buttons.forEach((b, i) => {
+      const on = options[i]!.value === v;
+      b.setAttribute("aria-checked", String(on));
+      b.tabIndex = on ? 0 : -1;
+      if (on && focus) b.focus();
+    });
+    onChange(v);
+  }
+  group.addEventListener("keydown", (e) => {
+    const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (i < 0) return;
+    const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    pick(options[(i + d + options.length) % options.length]!.value, true);
+  });
+  group.append(...buttons);
+  return group;
+}
+
+/** A status line for anything that waits on an engine. */
+export function status(el: HTMLElement, text: string, kind: "wait" | "ok" | "err" | "" = "") {
+  el.textContent = text;
+  el.dataset.kind = kind;
+}
+
+/** Runs `f`, keeping at most one call in flight; a call made meanwhile replaces any queued one. */
+export function latest<A extends unknown[]>(f: (...a: A) => Promise<void>) {
+  let running = false;
+  let queued: A | null = null;
+  const run = async (...a: A): Promise<void> => {
+    if (running) {
+      queued = a;
+      return;
+    }
+    running = true;
+    try {
+      await f(...a);
+    } finally {
+      running = false;
+      if (queued) {
+        const next = queued;
+        queued = null;
+        void run(...next);
+      }
+    }
+  };
+  return run;
+}
