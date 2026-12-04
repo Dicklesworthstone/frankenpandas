@@ -24729,16 +24729,32 @@ def test_fvsao46_added_items_like_pandas(case: str) -> None:
 
 
 @pytest.mark.skipif(fpd is None, reason="frankenpandas not installed")
-def test_cut_refuses_datetime_values_1qj7z() -> None:
-    # pandas bins datetime / timedelta values into interval[datetime64[ns]]
-    # categories, which fp's Interval cannot hold yet (br-frankenpandas-1qj7z):
-    # refused - every value came back NaN, silently. A refusal, not parity.
-    dates = fpd.Series(fpd.to_datetime(["2024-01-01", "2024-01-05", "2024-01-10"]))
-    spans = fpd.Series(fpd.to_timedelta(["1h", "5h", "10h"]))
-    for binning in (lambda x: fpd.cut(x, 2), lambda x: fpd.qcut(x, 2)):
-        for values in (dates, spans):
-            with pytest.raises(NotImplementedError, match="datetime64 / timedelta64"):
-                binning(values)
+@pytest.mark.parametrize("kind", ["datetime", "timedelta"])
+@pytest.mark.parametrize("method", ["cut", "qcut"])
+def test_cut_and_qcut_temporal_values_like_pandas_1qj7z(kind: str, method: str) -> None:
+    def run(m: Any) -> Any:
+        values = (
+            m.to_datetime(["2024-01-01", None, "2024-01-05", "2024-01-10"])
+            if kind == "datetime"
+            else m.to_timedelta(["1h", None, "5h", "10h"])
+        )
+        source = m.Series(values, index=["first", "missing", "middle", "last"], name="values")
+        result, bins = getattr(m, method)(source, 2, retbins=True)
+        categories = result.cat.categories
+        return (
+            result.name,
+            result.index.tolist(),
+            str(result.dtype),
+            result.cat.codes.tolist(),
+            result.isna().tolist(),
+            type(bins).__name__,
+            str(bins.dtype),
+            [value.value for value in bins],
+            str(categories.dtype),
+            [(value.left.value, value.right.value, value.closed) for value in categories],
+        )
+
+    assert run(fpd) == run(pd)
     # NEGATIVE: numbers still bin as pandas bins them.
     assert repr(fpd.cut(fpd.Series([1.0, 5.0, 10.0]), 2)) == repr(pd.cut(pd.Series([1.0, 5.0, 10.0]), 2))
 

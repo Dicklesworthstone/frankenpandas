@@ -7658,7 +7658,11 @@ fn sequence_zone(data: &Bound<'_, PyAny>) -> Option<String> {
     };
     for item in data.try_iter().ok()? {
         let item = item.ok()?;
-        let same = if item.is_none() || item.is_instance_of::<PyNaTType>() {
+        let same = if item.is_none()
+            || item.is_instance_of::<PyNaTType>()
+            || is_pandas_nat(&item)
+            || is_na_scalar(&item)
+        {
             continue;
         } else if let Ok(ts) = item.extract::<PyRef<'_, PyTimestamp>>() {
             if ts.inner.is_nat() {
@@ -96775,28 +96779,25 @@ fn cut(
     binned_result(py, unordered, series_input, false, retbins, edges)
 }
 
-/// pd.cut / pd.qcut's `x` ([`binning_series`]). Datetime and timedelta
-/// values bin into interval[datetime64[ns]] / interval[timedelta64[ns]]
-/// categories, which fp's Interval (float endpoints) cannot hold yet: they
-/// are refused - every value came back NaN, silently
-/// (br-frankenpandas-1qj7z).
+/// Preserve the input domain and whether pandas returns a Series.
 fn binning_input(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<(Series, bool)> {
-    let (series, series_input) = binning_series(py, x)?;
-    if matches!(
-        series.dtype(),
-        DType::Datetime64 { .. } | DType::Timedelta64
-    ) {
-        return Err(not_implemented(
-            "pd.cut / pd.qcut of datetime64 / timedelta64 values (interval[datetime64[ns]] categories)",
-        ));
-    }
-    Ok((series, series_input))
+    binning_series(py, x)
 }
+
+enum BinningEdges {
+    Numeric(Vec<Scalar>),
+    Temporal(Index),
+}
+
+mod temporal_binning;
 
 /// pd.cut / pd.qcut's `x` as a Series, and whether it was one. pandas bins
 /// any 1-D array-like - a list, tuple, ndarray or Index (an ndarray or an
 /// Index raised TypeError) - and refuses a scalar, a str or a 2-D array.
 fn binning_series(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<(Series, bool)> {
+    if let Some(converted) = pandas_object_as_fp(x)? {
+        return binning_series(py, &converted);
+    }
     if let Ok(series) = x.extract::<PyRef<'_, PySeries>>() {
         return Ok((series.inner.clone(), true));
     }
@@ -96810,38 +96811,43 @@ fn binning_series(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<(Series, boo
     {
         return Err(not_one_dimensional());
     }
-    // A numpy array of numbers or bools is read off its typed column:
-    // tolist() made a Python object an element, each converted back
-    // (cut(V, 100) of 200k 11.7 ms, pandas 8.1; br-frankenpandas-u195h).
-    if x.get_type().name()? == "ndarray"
-        && let Some(column) = py_array_like_column(py, x)?
-        && matches!(column.dtype(), DType::Int64 | DType::Float64 | DType::Bool)
-    {
+    // Typed arrays and indexes retain nanoseconds, validity, and their
+    // dtype even when empty. Object arrays also retain their source zone.
+    if let Some(column) = py_array_like_column(py, x)? {
         let index = Index::from_i64_values((0..column.len() as i64).collect());
-        return Series::new("", index, column)
-            .map(|series| (series, false))
-            .map_err(frame_error_to_py);
+        let series = Series::new("", index, column).map_err(frame_error_to_py)?;
+        let series = if x.get_type().name()? == "ndarray"
+            && x.getattr("dtype")?.getattr("kind")?.extract::<String>()? == "O"
+        {
+            let items = x.call_method0("tolist")?;
+            with_sequence_zone(series, Some(&items))?
+        } else {
+            series
+        };
+        return Ok((series, false));
     }
     let items = if x.hasattr("tolist")? {
         x.call_method0("tolist")?
     } else {
         x.clone()
     };
-    let Ok(items) = items.try_iter() else {
+    let Ok(iterator) = items.try_iter() else {
         return Err(not_one_dimensional());
     };
+    let items = PyList::new(py, iterator.collect::<PyResult<Vec<_>>>()?)?;
     let values = items
-        .map(|item| py_to_scalar(py, &item?))
+        .iter()
+        .map(|item| py_to_scalar(py, &item))
         .collect::<PyResult<Vec<_>>>()?;
-    Series::from_values(
+    let series = Series::from_values(
         "",
         (0..values.len())
             .map(|i| IndexLabel::Int64(i as i64))
             .collect(),
         values,
     )
-    .map(|series| (series, false))
-    .map_err(frame_error_to_py)
+    .map_err(frame_error_to_py)?;
+    Ok((with_sequence_zone(series, Some(items.as_any()))?, false))
 }
 
 /// pd.cut / pd.qcut's answer: `binned` as a Series for a Series `x`, else
@@ -96854,7 +96860,7 @@ fn binned_result(
     series_input: bool,
     codes: bool,
     retbins: bool,
-    edges: Option<Vec<Scalar>>,
+    edges: Option<BinningEdges>,
 ) -> PyResult<Py<PyAny>> {
     let result = if series_input {
         PySeries { inner: binned }.into_py_any(py)?
@@ -96869,14 +96875,19 @@ fn binned_result(
     let Some(edges) = edges else {
         return Err(not_implemented("cut(retbins=True) of a non-numeric x"));
     };
-    let edges = edges
-        .iter()
-        .map(|edge| scalar_to_py(py, edge))
-        .collect::<PyResult<Vec<_>>>()?;
-    let edges = py
-        .import("numpy")?
-        .call_method1("asarray", (PyList::new(py, edges)?,))?;
-    PyTuple::new(py, [result, edges.unbind()])?.into_py_any(py)
+    let edges = match edges {
+        BinningEdges::Temporal(index) => row_index_to_py(py, &index)?,
+        BinningEdges::Numeric(edges) => {
+            let values = edges
+                .iter()
+                .map(|edge| scalar_to_py(py, edge))
+                .collect::<PyResult<Vec<_>>>()?;
+            py.import("numpy")?
+                .call_method1("asarray", (PyList::new(py, values)?,))?
+                .unbind()
+        }
+    };
+    PyTuple::new(py, [result, edges])?.into_py_any(py)
 }
 
 /// pandas' refusal of repeated bin edges, `edges` shown as its float Index.
@@ -96899,7 +96910,21 @@ fn cut_series(
     precision: usize,
     include_lowest: bool,
     duplicates: &str,
-) -> PyResult<(Series, Option<Vec<Scalar>>)> {
+) -> PyResult<(Series, Option<BinningEdges>)> {
+    if matches!(
+        series.dtype(),
+        DType::Datetime64 { .. } | DType::Timedelta64
+    ) {
+        return temporal_binning::temporal_cut_series(
+            py,
+            series,
+            bins,
+            right,
+            labels,
+            include_lowest,
+            duplicates,
+        );
+    }
     // precision sets the digits of the interval labels (only pandas' 3 was
     // taken; br-frankenpandas-u6p7i). Past 17 an f64 rounds to itself.
     let precision = i32::try_from(precision.min(17)).unwrap_or(17);
@@ -96952,7 +96977,10 @@ fn cut_series(
                 let binned =
                     Series::new(series.name(), series.index().clone(), none.column().clone())
                         .map_err(frame_error_to_py)?;
-                return Ok((binned, Some(vec![Scalar::Float64(f64::NAN)])));
+                return Ok((
+                    binned,
+                    Some(BinningEdges::Numeric(vec![Scalar::Float64(f64::NAN)])),
+                ));
             }
             return Err(repeated_bin_edges(&vec!["nan"; n_bins + 1]));
         }
@@ -97013,7 +97041,7 @@ fn cut_series(
             fp_frame::cut_with_precision(series, n_bins, precision)
         };
         return binned
-            .map(|binned| (binned, edges))
+            .map(|binned| (binned, edges.map(BinningEdges::Numeric)))
             .map_err(frame_error_to_py);
     }
     // Any list-like of edges (a tuple or an ndarray raised TypeError).
@@ -97048,7 +97076,7 @@ fn cut_series(
         include_lowest,
         precision,
     )
-    .map(|binned| (binned, Some(edges)))
+    .map(|binned| (binned, Some(BinningEdges::Numeric(edges))))
     .map_err(frame_error_to_py)
 }
 
@@ -97155,13 +97183,6 @@ fn qcut(
     // taken; br-frankenpandas-u6p7i). Past 17 an f64 rounds to itself.
     let precision = i32::try_from(precision.min(17)).unwrap_or(17);
 
-    let label_strings = labels.unwrap_or_default();
-    let label_refs: Option<Vec<&str>> = if label_strings.is_empty() {
-        None
-    } else {
-        Some(label_strings.iter().map(String::as_str).collect())
-    };
-
     // An integer's are numpy's linspace(0, 1, q + 1); any list-like of
     // quantiles otherwise (a tuple or an ndarray raised TypeError).
     let not_quantiles = || {
@@ -97187,6 +97208,21 @@ fn qcut(
             .map(|v| v?.extract::<f64>())
             .collect::<PyResult<Vec<_>>>()?
     };
+    if matches!(
+        series.dtype(),
+        DType::Datetime64 { .. } | DType::Timedelta64
+    ) {
+        let (binned, edges) =
+            temporal_binning::temporal_qcut_series(&series, &quantiles, labels, duplicates)?;
+        let binned = if codes { bin_codes(&binned)? } else { binned };
+        return binned_result(py, binned, series_input, codes, retbins, edges);
+    }
+    let label_strings = labels.unwrap_or_default();
+    let label_refs: Option<Vec<&str>> = if label_strings.is_empty() {
+        None
+    } else {
+        Some(label_strings.iter().map(String::as_str).collect())
+    };
     let (binned, edges) = fp_frame::qcut_with_edges_precision(
         &series,
         &quantiles,
@@ -97197,7 +97233,14 @@ fn qcut(
     .map_err(frame_error_to_py)?;
     let binned = if codes { bin_codes(&binned)? } else { binned };
     let edges = edges.into_iter().map(Scalar::Float64).collect();
-    binned_result(py, binned, series_input, codes, retbins, Some(edges))
+    binned_result(
+        py,
+        binned,
+        series_input,
+        codes,
+        retbins,
+        Some(BinningEdges::Numeric(edges)),
+    )
 }
 
 /// Read SQL query or database table into a DataFrame.
