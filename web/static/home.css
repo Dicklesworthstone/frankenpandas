@@ -807,9 +807,13 @@ table.best td.win { color: var(--lime); font-weight: 650; }
 .race-row.fp.done .race-track { border-color: rgba(184, 244, 66, 0.6); }
 .race-row.fp.done .race-name::after { content: " ✓"; }
 .race-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-top: 16px; }
-.race-verdict { margin: 0; min-height: 1.6em; color: var(--muted); font-size: 15px; }
+.race-verdict { display: grid; margin: 0; min-height: 1.6em; color: var(--muted); font-size: 15px; }
+/* The live verdict and every lane's verdict, hidden, share one cell: it is as tall as the longest. */
+.race-verdict > span { grid-area: 1 / 1; }
+.race-verdict > [aria-hidden] { visibility: hidden; }
 .race-verdict b { margin-right: 8px; font-size: 22px; font-weight: 800; letter-spacing: -0.03em; color: var(--lime); }
-@media (max-width: 640px) { .race-row { grid-template-columns: 1fr auto; } .race-row .race-track { grid-column: 1 / -1; grid-row: 2; } }
+/* The clock keeps a fixed column, as on wider screens, so its box does not move as its text grows. */
+@media (max-width: 640px) { .race-row { grid-template-columns: 1fr 96px; } .race-row .race-track { grid-column: 1 / -1; grid-row: 2; } }
 
 /* ---------- 02 Alignment ---------- */
 .align-grid { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 1fr); gap: 16px; align-items: start; }
