@@ -257,6 +257,12 @@ code.h { font-size: 0.82em; padding: 0.02em 0.22em; border-radius: 10px; letter-
 .chapters a[aria-current] .dot { opacity: 1; box-shadow: 0 0 10px var(--tone); }
 .tools { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
 .chapters + .tools { margin-left: 0; }
+/* Search: a magnifier and the "/" key that also opens it. */
+.search-btn { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 9px 0 11px; border-radius: 11px; border: 1px solid var(--line-2); color: var(--muted); text-decoration: none; transition: border-color 0.2s, color 0.2s; }
+.search-btn:hover { border-color: var(--line-3); color: var(--text); }
+.search-btn .i { width: 17px; height: 17px; }
+.search-btn kbd { display: inline-grid; place-items: center; min-width: 19px; height: 19px; border-radius: 5px; border: 1px solid var(--line-3); border-bottom-width: 2px; font: 600 10.5px/1 var(--mono); color: var(--soft); }
+@media (hover: none) { .search-btn kbd { display: none; } .search-btn { padding: 0 11px; } }
 .menu { position: relative; display: none; }
 .menu summary {
   list-style: none;
@@ -291,7 +297,7 @@ code.h { font-size: 0.82em; padding: 0.02em 0.22em; border-radius: 10px; letter-
 .progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; pointer-events: none; }
 .progress i { display: block; height: 100%; width: 100%; transform-origin: 0 50%; transform: scaleX(var(--p, 0)); background: linear-gradient(90deg, var(--lime), var(--sky), var(--pink)); }
 
-@media (max-width: 1260px) {
+@media (max-width: 1320px) {
   .chapters { display: none; }
   .chapters + .tools { margin-left: auto; }
   .menu { display: block; }

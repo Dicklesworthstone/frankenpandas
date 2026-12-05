@@ -224,13 +224,23 @@ for (const list of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
 }
 
 // "/" or the header's search button goes to the API lookup in the hero, as on most sites with a
-// search box.
+// search box. On a chapter page the hero may not have started yet; the box takes the focus as soon
+// as the map's data arrives and it is enabled.
 function lookUp() {
   const look = document.querySelector<HTMLInputElement>("[data-look]");
-  if (!look || look.disabled) return false;
+  if (!look) return false;
   look.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
-  look.focus({ preventScroll: true });
-  look.select();
+  const ready = () => {
+    look.focus({ preventScroll: true });
+    look.select();
+  };
+  if (!look.disabled) ready();
+  else
+    new MutationObserver((_, watch) => {
+      if (look.disabled) return;
+      watch.disconnect();
+      ready();
+    }).observe(look, { attributes: true, attributeFilter: ["disabled"] });
   return true;
 }
 document.addEventListener("keydown", (e) => {
