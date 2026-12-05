@@ -36,10 +36,13 @@ export default function scale(el: HTMLElement) {
     go.textContent = `Run on ${n(+v)} rows`;
   });
   const board = h("ol", { class: "sc-steps", "aria-label": "Operations and their times" });
-  const sum = h("div", { class: "sc-sum" });
-  const table = h("div", { class: "sc-table" });
+  // The summary and the answer have their places from the start, so nothing below moves when the
+  // first run fills them in.
+  const cell = (label: string) => h("div", {}, h("b", {}, "–"), h("span", {}, label));
+  const sum = h("div", { class: "sc-sum" }, cell("rows, built in the engine"), cell("to build them"), cell("for all 7 operations"), cell("rows grouped a second"));
+  const table = h("div", { class: "sc-table" }, h("p", { class: "sc-l" }, "The answer to the first line"), h("p", { class: "muted sc-wait" }, "Appears when the run finishes."));
   const line = h("p", { class: "status", role: "status" });
-  el.append(h("div", { class: "fig-controls sc-controls" }, pick, go), sum, board, table, line);
+  el.append(h("div", { class: "fig-controls sc-controls" }, pick, go), sum, h("div", { class: "sc-body" }, board, table), line);
 
   // Placeholder rows, so the figure has its shape before the first run.
   const placeholder = [`df.groupby("region")[["units", "price"]].sum()`, `df.groupby("store")["price"].mean()`, `df.sort_values("price")`, `df.query("units > 50 and price < 10")`, `df.merge(managers, on="region")`, `df["price"].isna().sum()`, `df.describe()`];

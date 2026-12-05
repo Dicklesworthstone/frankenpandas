@@ -3,12 +3,16 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
+import { runCommand } from "./client/wasi";
 import { apiData } from "./diagrams";
 import { coverage, facts } from "./facts";
-import { chapters, home, homeNav } from "./home";
+import { parse } from "./figures/_parse";
+import { tableHtml } from "./figures/_table";
+import { chapters, home, homeNav, sameCode } from "./home";
 import { origin, shell, type Shell } from "./layout";
 import { selectPackets } from "./packets";
 import { icon } from "./parts";
+import { penguins } from "./samples";
 
 const root = resolve(import.meta.dir, "..");
 const out = resolve(root, process.env.OUT_DIR ?? "out");
@@ -24,6 +28,7 @@ const hash = (data: string | Uint8Array) => Bun.hash(data).toString(16).padStart
 /* ---------- The engines ---------- */
 const dist = resolve(root, "engine/dist");
 const engines: Record<string, { url: string; bytes: number; compressed: number }> = {};
+let core: WebAssembly.Module | undefined;
 for (const [name, file] of [
   ["core", "fp-core.wasm"],
   ["io", "fp-io.wasm"],
@@ -36,7 +41,14 @@ for (const [name, file] of [
   // What a browser downloads: Cloudflare serves the module brotli-compressed.
   const compressed = brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } }).length;
   engines[name] = { url, bytes: bytes.length, compressed };
+  if (name === "core") core = await WebAssembly.compile(bytes);
 }
+
+/* ---------- "Change one import": the answer, computed now by the same engine ---------- */
+const sameRun = await runCommand(core!, JSON.stringify({ op: "run", tables: { penguins }, ...parse(sameCode, ["penguins"]) }));
+const sameReply = JSON.parse(sameRun.stdout);
+if (!sameReply.ok) throw Error(`the "change one import" pipeline failed: ${sameReply.error}`);
+const sameOut = tableHtml(sameReply, { label: "The answer to the pipeline" });
 
 /* ---------- The packets the proof figure replays, and the API map's names ---------- */
 const packets = JSON.stringify(selectPackets());
@@ -121,7 +133,7 @@ const shareAlt: Record<string, string> = {
 const plain = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ");
 const js = `<script>document.documentElement.classList.add("js")</script>`;
 const head = `${js}<link rel="stylesheet" href="${homeCss}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`;
-const body = home();
+const body = home(sameOut);
 const footer = chapters.map((c) => ({ id: c.id, label: c.label }));
 emit(
   "index.html",

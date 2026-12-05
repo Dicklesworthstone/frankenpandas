@@ -182,5 +182,17 @@ describe.skipIf(!have)("engine", () => {
     const missing = Number(reply.missing_prices.value.t);
     expect(missing).toBeGreaterThan(500);
     expect(missing).toBeLessThan(1500);
+    // The hero asks for the groupby alone.
+    const one = await call("core", { op: "scale", rows: 100_000, steps: 1 });
+    expect(one.steps).toHaveLength(1);
+    expect(one.steps[0].code).toContain("groupby");
+  });
+
+  test("the change-one-import answer is pandas' answer", async () => {
+    const reply = await call("core", { op: "run", tables: { penguins }, ...parse(`penguins.groupby("species").agg(mean_mass=("body_mass_g", "mean"))`, ["penguins"]) });
+    expect(reply.ok).toBe(true);
+    expect(reply.index).toEqual(["Adelie", "Chinstrap", "Gentoo"]);
+    // pandas 2.2.3 prints 3700.662252, 3733.088235, 5076.016260 for this line.
+    expect(reply.cells.map((r: { t: string }[]) => Number(r[0]!.t).toFixed(6))).toEqual(["3700.662252", "3733.088235", "5076.016260"]);
   });
 });
