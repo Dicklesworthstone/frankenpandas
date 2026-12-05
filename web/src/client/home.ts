@@ -93,7 +93,9 @@ function settle() {
   const top = pinned.el.getBoundingClientRect().top;
   // A target the page cannot scroll any further toward (near its top or its end) stays put.
   const blocked = top > want ? innerHeight + scrollY >= root.scrollHeight - 1 : scrollY <= 0;
-  if (Math.abs(top - want) > 2 && !blocked) pinned.el.scrollIntoView({ block: "start" });
+  // By the distance measured, not with scrollIntoView: once its smooth scroll has been cut short,
+  // WebKit can ignore further scrollIntoView calls on the same element.
+  if (Math.abs(top - want) > 2 && !blocked) scrollTo({ top: scrollY + top - want, behavior: "instant" });
 }
 // The reader taking over ends the pin. A link's own pointerdown or keydown comes before its
 // click, so the click below pins again.
