@@ -133,7 +133,7 @@ const shareAlt: Record<string, string> = {
 const plain = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ");
 const js = `<script>document.documentElement.classList.add("js")</script>`;
 const head = `${js}<link rel="stylesheet" href="${homeCss}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`;
-const body = home(sameOut);
+const body = home(sameOut, engines.core!.compressed);
 const footer = chapters.map((c) => ({ id: c.id, label: c.label }));
 emit(
   "index.html",

@@ -231,8 +231,45 @@
   .matrix td small { font-size: 11px; }
 }
 /* Change one import: three panes of code, then the one answer. */
-.same { margin: 0; padding: clamp(18px, 2.4vw, 28px); border-radius: 22px; border: 1px solid var(--line-2); background: linear-gradient(180deg, rgba(18, 19, 38, 0.82), rgba(10, 11, 24, 0.86)); }
+.same-box { margin: 0; padding: clamp(18px, 2.4vw, 28px); border-radius: 22px; border: 1px solid var(--line-2); background: linear-gradient(180deg, rgba(18, 19, 38, 0.82), rgba(10, 11, 24, 0.86)); }
 .ch-head + .beat { margin-top: 0; }
+
+/* Jobs: a numbered list of tabs, and one panel comparing today with FrankenPandas. The panels
+   share one grid cell, so switching never changes the height; without JavaScript they stack. */
+.jobs { display: grid; grid-template-columns: minmax(250px, 0.4fr) minmax(0, 1fr); gap: 18px; align-items: stretch; }
+.jobs-list { display: grid; align-content: start; gap: 6px; }
+.jobs-list [role="tab"] { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 12px; width: 100%; min-height: 48px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(190, 196, 255, 0.03); color: var(--soft); font: 620 15px/1.35 var(--sans); text-align: left; cursor: pointer; transition: border-color 0.2s, background-color 0.2s, color 0.2s; }
+.jobs-list [role="tab"]:hover { border-color: var(--line-2); color: var(--text); }
+.jobs-list [role="tab"][aria-selected="true"] { color: var(--text); border-color: rgba(184, 244, 66, 0.55); background: rgba(184, 244, 66, 0.07); box-shadow: 3px 0 0 var(--lime) inset; }
+.jobs .r-n { font: 700 12px/1.6 var(--mono); color: var(--dim); }
+.jobs [aria-selected="true"] .r-n { color: var(--lime); }
+.jobs-panels { display: grid; gap: 16px; }
+.job { padding: clamp(22px, 2.8vw, 34px); border-radius: 20px; border: 1px solid var(--line-2); background: radial-gradient(600px 260px at 100% 0%, rgba(184, 244, 66, 0.07), transparent 70%), linear-gradient(180deg, rgba(18, 19, 38, 0.82), rgba(10, 11, 24, 0.86)); }
+.job h4 { display: flex; align-items: baseline; gap: 14px; margin: 0 0 22px; font-size: clamp(1.3rem, 2vw, 1.75rem); font-weight: 780; line-height: 1.15; letter-spacing: -0.035em; }
+.job-cmp { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 14px; }
+.job-cmp > div { padding: 18px 20px; border-radius: 14px; }
+.job-cmp p { margin: 0; font-size: 15.5px; line-height: 1.55; }
+.job-was { border: 1px solid var(--line); background: rgba(0, 0, 0, 0.22); }
+.job-was p:not(.job-l) { color: var(--muted); }
+.job-now { border: 1px solid rgba(184, 244, 66, 0.4); background: rgba(184, 244, 66, 0.06); box-shadow: 0 0 40px -18px rgba(184, 244, 66, 0.6); }
+.job-now p:not(.job-l) { color: var(--text); }
+.job-cmp .job-l { margin-bottom: 8px; font: 650 11px/1.4 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim); }
+.job-now .job-l { color: var(--lime); }
+.job-proof { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin: 22px 0 0; padding-top: 18px; border-top: 1px solid var(--line); }
+.job-proof b { font-size: clamp(2rem, 3.4vw, 2.8rem); font-weight: 800; letter-spacing: -0.05em; line-height: 1; background: linear-gradient(100deg, var(--lime), #e9ffb8 55%, var(--sky)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.job-proof span { color: var(--muted); font-size: 15px; }
+.js .jobs-panels { gap: 0; }
+.js .job { grid-area: 1 / 1; transition: opacity 0.35s var(--ease); }
+.js .job.off { opacity: 0; visibility: hidden; }
+html:not(.js) .jobs { grid-template-columns: 1fr; }
+html:not(.js) .jobs-list { display: none; }
+@media (max-width: 960px) {
+  .jobs { grid-template-columns: 1fr; }
+  .jobs-list { grid-auto-flow: column; grid-auto-columns: minmax(220px, 70%); overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 6px; scrollbar-width: none; }
+  .jobs-list::-webkit-scrollbar { display: none; }
+  .jobs-list [role="tab"] { scroll-snap-align: start; }
+  .job-cmp { grid-template-columns: 1fr; }
+}
 
 /* The lineage: a track of years, FrankenPandas lit at its end. */
 .lineage { list-style: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; padding: 0; }
@@ -258,8 +295,10 @@
   .lineage li:last-child { padding-bottom: 0; }
   .lineage li:last-child i::before { display: none; }
 }
-.same-panes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-@media (max-width: 1100px) { .same-panes { grid-template-columns: 1fr; } }
+/* The Rust pane's longest line is half again as long as Python's, so it gets the wider column. */
+.same-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr); gap: 12px; }
+@media (max-width: 1320px) { .same-panes { grid-template-columns: repeat(2, minmax(0, 1fr)); } .same-pane.rs { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .same-panes { grid-template-columns: 1fr; } }
 .same-pane { min-width: 0; border-radius: 14px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.3); overflow: hidden; }
 .same-h { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0; padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .same-h b { font-weight: 700; }
@@ -646,14 +685,30 @@
 .recipe[aria-pressed="true"] { border-color: rgba(184, 244, 66, 0.55); background: rgba(184, 244, 66, 0.07); box-shadow: 3px 0 0 var(--lime) inset; }
 .recipe[aria-pressed="true"] .r-n { color: var(--lime); }
 .recipe[aria-pressed="true"] code { color: var(--muted); }
+/* "Your own CSV": a drop zone in place of the analyses until a file arrives, and a cover over the
+   whole figure while a file is dragged across it. */
+.lab-drop { display: none; }
+.lab-empty .lab-drop { display: grid; justify-items: center; gap: 12px; padding: clamp(36px, 6vw, 64px) 24px; border-radius: 14px; border: 1.5px dashed rgba(184, 244, 66, 0.45); background: radial-gradient(420px 200px at 50% 0%, rgba(184, 244, 66, 0.08), transparent 70%); text-align: center; }
+.lab-empty .lab-grid { grid-template-columns: 1fr; }
+.lab-empty .recipes, .lab-empty .lab-head, .lab-empty .lab-note, .lab-empty .lab-result { display: none; }
+.drop-i { width: 54px; height: 54px; border-radius: 16px; border: 1px solid rgba(184, 244, 66, 0.4); background: rgba(184, 244, 66, 0.1) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b8f442' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5'/%3E%3Cpath d='M4 14v4a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4'/%3E%3C/svg%3E") center / 26px no-repeat; box-shadow: 0 0 30px -8px rgba(184, 244, 66, 0.6); }
+.drop-t { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; margin: 0; font-size: 17px; }
+.drop-t > span { color: var(--dim); }
+.drop-n { margin: 0; max-width: 56ch; color: var(--muted); font-size: 14px; line-height: 1.55; }
+.lab-again { margin: 10px 0 0 !important; }
+.lab-over { position: absolute; inset: 0; z-index: 3; display: none; place-content: center; justify-items: center; gap: 6px; border-radius: 22px; border: 2px dashed var(--lime); background: rgba(8, 9, 20, 0.86); backdrop-filter: blur(3px); pointer-events: none; text-align: center; }
+.lab-over b { font-size: clamp(1.3rem, 2.4vw, 1.9rem); font-weight: 800; letter-spacing: -0.03em; color: var(--lime); }
+.lab-over span { color: var(--muted); font: 500 13px/1.4 var(--mono); }
+.dragging .lab-over { display: grid; }
+.tour:disabled { opacity: 0.4; cursor: default; }
 /* The tour: a button beside the dataset switch, and a bar that fills under the analysis on show. */
 .lab-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .tour { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 18px 0 14px; border-radius: 12px; border: 1px solid rgba(184, 244, 66, 0.5); background: rgba(184, 244, 66, 0.1); color: var(--lime); font: 650 14px/1 var(--sans); cursor: pointer; transition: background-color 0.2s, transform 0.15s var(--ease); }
-.tour:hover { background: rgba(184, 244, 66, 0.18); }
-.tour:active { transform: scale(0.97); }
+.tour:not(:disabled):hover { background: rgba(184, 244, 66, 0.18); }
+.tour:not(:disabled):active { transform: scale(0.97); }
 .tour-i { width: 11px; height: 12px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-.tour[aria-pressed="true"] { color: #0a0b14; background: var(--lime); box-shadow: 0 0 26px -6px rgba(184, 244, 66, 0.7); }
-.tour[aria-pressed="true"] .tour-i { clip-path: none; background: linear-gradient(90deg, currentColor 0 36%, transparent 36% 64%, currentColor 64%); }
+.touring .tour, .touring .tour:not(:disabled):hover { color: #0a0b14; background: var(--lime); box-shadow: 0 0 26px -6px rgba(184, 244, 66, 0.7); }
+.touring .tour .tour-i { clip-path: none; background: linear-gradient(90deg, currentColor 0 36%, transparent 36% 64%, currentColor 64%); }
 .touring .recipe[aria-pressed="true"]::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--lime); box-shadow: 0 0 10px var(--lime); transform-origin: left; animation: dwell var(--dwell, 3.6s) linear both; }
 @keyframes dwell { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 @media (prefers-reduced-motion: reduce) { .touring .recipe[aria-pressed="true"]::after { animation: none; transform: none; opacity: 0.6; } }
@@ -1103,10 +1158,7 @@ table.terms tr.best td:first-child code { color: var(--violet); }
 .copy.done { color: var(--lime); border-color: var(--lime); }
 .links { display: flex; flex-wrap: wrap; gap: 14px; }
 .links a { color: var(--lime); }
-/* What it is built for: four cards in a row. */
-.built { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
-@media (max-width: 1100px) { .built { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 560px) { .built { grid-template-columns: 1fr; } }
+/* The project's documents, four links in a row. */
 .docs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
 @media (max-width: 900px) { .docs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { .docs { grid-template-columns: 1fr; } }
