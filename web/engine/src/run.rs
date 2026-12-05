@@ -19,8 +19,10 @@ use crate::{fail, table};
 const MAX_ROWS: usize = 5_000;
 /// The most cells (rows × columns) the result of any one call may have.
 const MAX_CELLS: usize = 200_000;
+/// The most columns an answer may have: the page draws every one.
+const MAX_COLS: usize = 1_000;
 /// The same limits for a reader's own file (`"large": true`), which the page runs in a worker.
-/// Its answer still goes back as at most `MAX_ROWS` rows and `MAX_CELLS` cells.
+/// Its answer still goes back in part, at most `MAX_ROWS` rows and `MAX_CELLS` cells.
 const LARGE_ROWS: usize = 2_000_000;
 const LARGE_CELLS: usize = 30_000_000;
 const MAX_STEPS: usize = 16;
@@ -519,30 +521,33 @@ pub fn run(request: &Value) -> Result<Value, Value> {
             }
         }
     }
-    // A long result from a reader's file goes back as its first MAX_ROWS rows and its full length,
-    // as pandas prints a long frame in part. One too wide to send even so (say, the transpose of a
-    // long file) is refused.
+    // A long result from a reader's file goes back in part, as pandas prints a long frame: its
+    // first rows, as many as fit in MAX_CELLS (at most MAX_ROWS), and its full length. One with
+    // more columns than the page draws (say, the transpose of a long file) is refused. The page's
+    // own tables never reach either limit: check_size has held every result to MAX_CELLS.
     if let State::Frame(df) = &state {
         let cols = df.column_names().len();
-        if MAX_ROWS.min(df.len()).saturating_mul(cols) > MAX_CELLS {
+        if cols > MAX_COLS {
             return Err(error(
-                format!("the answer has {cols} columns; this page shows up to {MAX_CELLS} cells"),
+                format!("the answer has {cols} columns; this page shows up to {MAX_COLS}"),
                 &trace,
             ));
         }
     }
-    let first = |n: usize| i64::try_from(MAX_ROWS.min(n)).unwrap_or(i64::MAX);
+    let fits = |cols: usize| (MAX_CELLS / cols.max(1)).min(MAX_ROWS);
+    let first = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
     let mut out = match &state {
-        State::Frame(df) if df.len() > MAX_ROWS => {
-            let mut o = table::frame(
-                &df.head(first(df.len()))
-                    .map_err(|e| error(fail(e), &trace))?,
-            );
+        State::Frame(df) if df.len() > fits(df.column_names().len()) => {
+            let n = fits(df.column_names().len());
+            let mut o = table::frame(&df.head(first(n)).map_err(|e| error(fail(e), &trace))?);
             o["rows_total"] = json!(df.len());
             o
         }
         State::Series(s) if s.len() > MAX_ROWS => {
-            let mut o = table::series(&s.head(first(s.len())).map_err(|e| error(fail(e), &trace))?);
+            let mut o = table::series(
+                &s.head(first(MAX_ROWS))
+                    .map_err(|e| error(fail(e), &trace))?,
+            );
             o["rows_total"] = json!(s.len());
             o
         }

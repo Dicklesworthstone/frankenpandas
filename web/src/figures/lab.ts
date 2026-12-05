@@ -200,8 +200,8 @@ export default function lab(el: HTMLElement) {
     }
     timer = window.setTimeout(() => touring && void step(i + 1), DWELL);
   }
-  new IntersectionObserver(([e]) => {
-    if (touring && !e!.isIntersecting) tour(false);
+  new IntersectionObserver((entries) => {
+    if (touring && !entries.at(-1)!.isIntersecting) tour(false);
   }).observe(el);
 
   function show(d: LabSet) {
@@ -235,21 +235,30 @@ export default function lab(el: HTMLElement) {
     });
   }
 
+  // A second file dropped while the first is read wins; the first is dropped when it finishes.
+  let reading = 0;
   async function read(f: File) {
+    const mark = ++reading;
     tour(false);
     wanted = MINE;
     markMine();
+    // An analysis still on its way would overwrite what this read reports.
+    view++;
     // While it is read, the drop zone shows, unless an earlier file of the reader's is on show.
     if (ds !== mine || el.classList.contains("lab-empty")) empty();
     if (f.size > LIMIT) {
+      // This file replaces any still being read, so nothing is left waiting on that one.
+      el.classList.remove("busy");
       status(line, `${f.name} is ${kb(f.size)}; this page reads files up to ${LIMIT / 1e6} MB.`, "err");
       return;
     }
     el.classList.add("busy");
     status(line, `Reading ${f.name} (${kb(f.size)}) with FrankenPandas' read_csv…`, "wait");
     try {
-      // Line endings as one "\n", and no blank lines at the end (read_csv skips those).
-      const csv = `${(await f.text()).replace(/^﻿/, "").replace(/\r\n?/g, "\n").replace(/\n+$/, "")}\n`;
+      // Line endings as one "\n", no blank lines at the end (read_csv skips those), and no byte
+      // order mark (U+FEFF, which some spreadsheets write first).
+      const text = await f.text();
+      const csv = `${(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r\n?/g, "\n").replace(/\n+$/, "")}\n`;
       const rows = countRows(csv);
       if (rows < 1) throw Error("it needs a header row and at least one row of data");
       const ask = async (src: string) => {
@@ -259,6 +268,7 @@ export default function lab(el: HTMLElement) {
       };
       const types = await ask(`${MINE}.dtypes`);
       const uniq = await ask(`${MINE}.nunique()`);
+      if (mark !== reading) return;
       const pairs = types.index.map((c, i) => [String(c), types.values[i]!.t] as [string, string]);
       const distinct = new Map(uniq.index.map((c, i) => [String(c), Number(uniq.values[i]!.t)]));
       mine = {
@@ -278,9 +288,9 @@ export default function lab(el: HTMLElement) {
       // The reader may have picked another dataset while the file was read; it waits under its button.
       if (wanted === MINE) show(mine);
     } catch (e) {
-      if (wanted === MINE) status(line, `FrankenPandas could not read ${f.name}: ${e instanceof Error ? e.message : e}`, "err");
+      if (wanted === MINE && mark === reading) status(line, `FrankenPandas could not read ${f.name}: ${e instanceof Error ? e.message : e}`, "err");
     } finally {
-      el.classList.remove("busy");
+      if (mark === reading) el.classList.remove("busy");
     }
   }
 

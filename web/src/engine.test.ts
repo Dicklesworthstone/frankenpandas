@@ -201,8 +201,12 @@ describe.skipIf(!have)("engine", () => {
     expect(all.ok).toBe(true);
     expect(all.cells).toHaveLength(5000);
     expect(all.rows_total).toBe(70_000);
-    // Too wide to send even in part: the transpose has a column per row.
-    expect((await run("data.T", true)).error).toContain("70000 columns");
+    // Too wide for the page to draw: the transpose has a column per row.
+    expect((await run("data.T", true)).error).toContain("70000 columns; this page shows up to 1000");
+    // A wide, long answer comes back in as many rows as fit in the page's 200,000 cells.
+    const wide = [Array.from({ length: 50 }, (_, j) => `c${j}`).join(","), ...Array.from({ length: 6000 }, (_, i) => Array.from({ length: 50 }, (_, j) => (i + j) % 9).join(","))].join("\n");
+    const cut = await call("core", { op: "run", large: true, tables: { data: wide }, ...parse("data.isna()", ["data"]) });
+    expect([cut.ok, cut.cells.length, cut.columns.length, cut.rows_total]).toEqual([true, 4000, 50, 6000]);
     // A histogram summarizes any number of rows; a line draws one mark per row, so it is refused.
     expect((await run('data["units"].plot.hist()', true)).kind).toBe("svg");
     expect((await run('data["units"].plot.line()', true)).error).toContain("one mark per row");
