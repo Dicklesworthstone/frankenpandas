@@ -56,7 +56,7 @@ export function apiMap() {
     .join("");
   const pct = ((coverage.live / coverage.total) * 100).toFixed(1);
   const rest = [coverage.api ? `${coverage.api} more are part of FrankenPandas' API` : "", coverage.none ? `${coverage.none} are not yet` : ""].filter(Boolean).join(", and ");
-  return `<svg class="api-map" viewBox="-2 -2 ${width + 4} ${height + 4}" role="img" aria-label="A map of the ${coverage.total.toLocaleString("en-US")} public members of pandas ${coverage.pandas}, one tile each, grouped by surface. ${coverage.live.toLocaleString("en-US")} (${pct}%) are checked against live pandas by a differential test and ${coverage.packet} by conformance packets${rest ? `; ${rest}` : ""}."><defs><linearGradient id="m-live" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${width}" y2="${height}"><stop offset="0" stop-color="#c6f75a"/><stop offset="0.55" stop-color="#7fe0a0"/><stop offset="1" stop-color="#6cc8ff"/></linearGradient></defs><g class="m-labels" aria-hidden="true">${labels}</g><g class="m-tiles" aria-hidden="true"><path class="t-live" d="${paths.live.join("")}"/><path class="t-packet" d="${paths.packet.join("")}"/><path class="t-api" d="${paths.api.join("")}"/><path class="t-none" d="${paths.none.join("")}"/></g><g class="m-hi" data-hi></g></svg>`;
+  return `<svg class="api-map" viewBox="-2 -2 ${width + 4} ${height + 4}" role="img" aria-label="A map of the ${coverage.total.toLocaleString("en-US")} public members of pandas ${coverage.pandas}, one tile each, grouped by surface. ${coverage.live.toLocaleString("en-US")} (${pct}%) are checked against live pandas by a differential test and ${coverage.packet} by conformance packets${rest ? `; ${rest}` : ""}."><defs><linearGradient id="m-live" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${width}" y2="${height}"><stop offset="0" stop-color="#c6f75a"/><stop offset="0.55" stop-color="#7fe0a0"/><stop offset="1" stop-color="#6cc8ff"/></linearGradient><linearGradient id="m-scan" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.5" stop-color="#e9ffc2" stop-opacity="0.22"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs><g class="m-labels" aria-hidden="true">${labels}</g><g class="m-tiles" aria-hidden="true"><path class="t-live" d="${paths.live.join("")}"/><path class="t-packet" d="${paths.packet.join("")}"/><path class="t-api" d="${paths.api.join("")}"/><path class="t-none" d="${paths.none.join("")}"/></g><rect class="m-scan" x="-160" y="-2" width="140" height="${height + 4}" fill="url(#m-scan)" aria-hidden="true"/><g class="m-hi" data-hi></g></svg>`;
 }
 
 /** What the browser needs to name a tile: the layout and, per member, its status and tests. */
@@ -235,6 +235,65 @@ export function spread(ratios: number[]) {
     q3: f(q3),
     html: `<div class="spread" role="img" aria-label="Certified ratios run from ${f(min)} to ${f(max)}; the middle half of the lanes lies between ${f(q1)} and ${f(q3)}, with the median at ${f(med)}."><div class="sp-axis" aria-hidden="true">${ticks.map((t) => `<i class="sp-tick${t === 1 ? " one" : ""}" style="left:${at(t)}%"><span>${t}×</span></i>`).join("")}<b class="sp-iqr" style="left:${at(q1)}%;right:${(100 - +at(q3)).toFixed(2)}%"></b><b class="sp-med" style="left:${at(med)}%"></b><b class="sp-end lo" style="left:0"></b><b class="sp-end hi" style="left:100%"></b></div><div class="sp-labels" aria-hidden="true"><span class="lo"><b>${f(min)}</b>slowest</span><span class="mid" style="left:${at(med)}%"><b>${f(q1)} – ${f(q3)}</b>middle half · median ${f(med)}</span><span class="hi"><b>${f(max)}</b>fastest</span></div></div>`,
   };
+}
+
+/* ---------- Every cell of a real table, present or missing ---------- */
+// The penguins table as a grid: one thin column per bird, one band per field. A missing cell is
+// lit gold, so the two unmeasured birds and the missing sexes stand out at a glance.
+export function missingness(csv: string) {
+  const [head, ...rows] = csv.trim().split("\n");
+  const cols = head!.split(",");
+  const cells = rows.map((r) => r.split(","));
+  const cw = 3;
+  const ch = 17;
+  const gap = 4;
+  const left = 168;
+  const W = left + cells.length * cw;
+  const H = cols.length * (ch + gap) - gap;
+  const missing: string[] = [];
+  const present: string[] = [];
+  cols.forEach((_, c) => {
+    // Runs of present cells are drawn as one rectangle, which keeps the drawing small.
+    let start = -1;
+    const flush = (end: number) => {
+      if (start >= 0) present.push(`M${left + start * cw} ${c * (ch + gap)}h${(end - start) * cw}v${ch}h-${(end - start) * cw}z`);
+      start = -1;
+    };
+    cells.forEach((row, r) => {
+      if (row[c] === "NA") {
+        flush(r);
+        missing.push(`M${left + r * cw - 1} ${c * (ch + gap) - 2}h${cw + 2}v${ch + 4}h-${cw + 2}z`);
+      } else if (start < 0) start = r;
+    });
+    flush(cells.length);
+  });
+  const counts = cols.map((_, c) => cells.filter((row) => row[c] === "NA").length);
+  const labels = cols.map((name, c) => `<text class="mm-l" x="0" y="${c * (ch + gap) + ch - 4}">${escape(name)}</text>${counts[c] ? `<text class="mm-n" x="${left - 10}" y="${c * (ch + gap) + ch - 4}">${counts[c]}</text>` : ""}`).join("");
+  const total = counts.reduce((a, b) => a + b, 0);
+  return {
+    total,
+    rows: cells.length,
+    cells: cells.length * cols.length,
+    svg: `<svg class="mm" viewBox="0 -3 ${W} ${H + 6}" role="img" aria-label="Every cell of the penguins table, ${cells.length} birds by ${cols.length} fields: ${total} cells are missing, ${counts.map((n, c) => (n ? `${n} in ${cols[c]}` : "")).filter(Boolean).join(", ")}."><g aria-hidden="true">${labels}<path class="mm-on" d="${present.join("")}"/><path class="mm-na" d="${missing.join("")}"/></g></svg>`,
+  };
+}
+
+/* ---------- A small line and its rolling mean ---------- */
+export function sparkline() {
+  const n = 64;
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5;
+  const raw: number[] = [];
+  let v = 0;
+  for (let i = 0; i < n; i++) raw.push((v += rnd() * 1.6) + Math.sin(i / 7) * 2.2);
+  const smooth = raw.map((_, i) => {
+    const w = raw.slice(Math.max(0, i - 6), i + 1);
+    return w.reduce((a, b) => a + b, 0) / w.length;
+  });
+  const lo = Math.min(...raw);
+  const hi = Math.max(...raw);
+  const pt = (y: number, i: number) => `${((i / (n - 1)) * 300).toFixed(1)},${(78 - ((y - lo) / (hi - lo)) * 70).toFixed(1)}`;
+  return `<svg class="spark" viewBox="0 0 300 84" aria-hidden="true"><polyline class="sp-raw" points="${raw.map(pt).join(" ")}"/><polyline class="sp-roll" points="${smooth.map(pt).join(" ")}"/></svg>`;
 }
 
 /* ---------- The order the harness runs in ---------- */

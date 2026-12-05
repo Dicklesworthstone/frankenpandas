@@ -89,11 +89,12 @@ export function chart(bench: Bench, only1v1: boolean, narrow = false): string {
   const r = narrow ? 3.4 : 4.6;
   const band = narrow ? 13 : 15;
   let svg = `<svg class="speed-svg${narrow ? " narrow" : ""}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="speed-title speed-desc"><title id="speed-title">Certified benchmark lanes, pandas time divided by FrankenPandas time</title><desc id="speed-desc">${only1v1 ? `${bench.single_thread.lanes} lanes where both ran on one thread` : `${bench.certified_lanes} certified lanes`}, one dot each, grouped by category on a log scale. Right of the 1× line FrankenPandas is faster. Geometric mean ${fmtRatio(overall)}.</desc>`;
-  svg += `<rect class="slow-zone" x="${LEFT}" y="${TOP - 14}" width="${x(1) - LEFT}" height="${cats.length * ROW + 14}"/>`;
+  // The side of the 1× line where FrankenPandas is faster, lit.
+  svg += `<rect class="fast-zone" x="${x(1)}" y="${TOP - 14}" width="${W - RIGHT - x(1)}" height="${cats.length * ROW + 14}"/>`;
   for (const t of ticks) {
     svg += `<line class="tick${t === 1 ? " one" : ""}" x1="${x(t)}" x2="${x(t)}" y1="${TOP - 14}" y2="${TOP + cats.length * ROW}"/><text class="tick-l" x="${x(t)}" y="${TOP + cats.length * ROW + 18}">${t}×</text>`;
   }
-  svg += `<text class="zone-l slow" x="${x(1) - 6}" y="${TOP - 2}">${narrow ? "pandas" : "pandas faster"}</text><text class="zone-l fast" x="${x(1) + 6}" y="${TOP - 2}">FrankenPandas faster</text>`;
+  svg += `<text class="zone-l fast" x="${x(1) + 6}" y="${TOP - 2}">FrankenPandas faster →</text>`;
   svg += `<line class="gm" x1="${x(overall)}" x2="${x(overall)}" y1="${TOP - 14}" y2="${TOP + cats.length * ROW + 24}"/><text class="gm-l" x="${x(overall) + 6}" y="${TOP + cats.length * ROW + 38}">geomean ${fmtRatio(overall)}</text>`;
   cats.forEach((row, k) => {
     // Wide: the name sits left of the row. Narrow: the name sits above the dots, which fill the lower part.

@@ -185,4 +185,15 @@ export default async function proof(el: HTMLElement) {
   });
 
   await show(index);
+  // When the figure comes into view, every packet replays once by itself, filling the board.
+  const seen = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        seen.disconnect();
+        if (!replaying && board.hidden) all.click();
+      }
+    },
+    { threshold: 0.35 },
+  );
+  seen.observe(el);
 }

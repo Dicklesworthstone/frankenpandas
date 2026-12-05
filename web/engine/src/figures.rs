@@ -479,11 +479,19 @@ pub fn scale(request: &Value) -> Result<Value, String> {
     .map_err(fail)?;
     let build_ms = ms(started);
 
+    // `steps` asks for only the first few operations (the hero runs just the groupby).
+    let limit = request
+        .get("steps")
+        .and_then(Value::as_u64)
+        .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let mut steps = Vec::new();
     let mut step = |code: &str,
                     what: &str,
                     f: &mut dyn FnMut() -> Result<usize, String>|
      -> Result<(), String> {
+        if steps.len() >= limit {
+            return Ok(());
+        }
         let t = Instant::now();
         let out = f()?;
         steps.push(json!({ "code": code, "what": what, "ms": ms(t), "rows": out }));

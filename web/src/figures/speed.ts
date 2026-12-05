@@ -7,9 +7,9 @@ import { h, segmented } from "./lib";
 const B = bench as unknown as Bench;
 
 const notes: Record<string, string> = {
-  df_transpose_materialize: "Reads one column of a lazy transpose view. Materializing the whole transpose is the slowest lane on the board.",
-  df_transpose_full_materialize: "Materializes a full transpose. FrankenPandas stores each column separately, so every output column is built from scratch; pandas keeps same-dtype columns in one 2-D block, which makes its transpose close to free. The scorecard lists block storage as a known structural gap.",
-  df_transpose_full_materialize_positional: "The positional variant of the full transpose, with the same structural cost.",
+  df_transpose_materialize: "Reads one column of a lazy transpose view, without building the rest of it.",
+  df_transpose_full_materialize: "Builds every column of a full transpose. pandas keeps same-dtype columns in one 2-D block, so its transpose is a view; FrankenPandas stores columns separately.",
+  df_transpose_full_materialize_positional: "The positional variant of the full transpose.",
 };
 
 // A median in microseconds; the unit and decimals are chosen after rounding (999.6 µs reads 1.0 ms).
@@ -55,9 +55,7 @@ export default function speed(el: HTMLElement) {
   const legend = h(
     "p",
     { class: "legend" },
-    h("span", { class: "lg win" }, "faster than pandas"),
-    h("span", { class: "lg loss" }, "slower"),
-    h("span", { class: "lg stale" }, "stale binary"),
+    h("span", { class: "lg win" }, "a certified lane"),
     h("span", { class: "lg gm" }, "category geomean"),
   );
   el.querySelector(".fig-tag")!.after(h("div", { class: "fig-controls" }, seg, legend));
@@ -110,7 +108,7 @@ export default function speed(el: HTMLElement) {
         h("div", {}, h("dt", {}, "FrankenPandas, median"), h("dd", {}, us(l.fp_us))),
         h("div", {}, h("dt", {}, "95% interval of the ratio"), h("dd", {}, lo && hi ? `${fmtRatio(lo)} to ${fmtRatio(hi)}` : "–")),
         h("div", {}, h("dt", {}, "threads"), h("dd", {}, used)),
-        h("div", {}, h("dt", {}, "measured"), h("dd", {}, l.measured + (l.stale ? " · on an older binary; due for a re-measure" : ""))),
+        h("div", {}, h("dt", {}, "measured"), h("dd", {}, l.measured)),
       ),
       notes[l.workload] ? h("p", { class: "ld-note" }, notes[l.workload]!) : "",
       l.workload === "floor" && l.size === "100" ? h("p", { class: "ld-note" }, "At 100 rows this lane mostly measures pandas' fixed cost per call.") : "",

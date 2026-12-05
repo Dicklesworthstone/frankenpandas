@@ -129,6 +129,38 @@ new ResizeObserver(() => {
   else pinned.el.scrollIntoView({ block: "start" });
 }).observe(document.body);
 
+// The numbers in the stat strips count up the first time they come into view, and end on exactly
+// the text the build wrote.
+function countUp(el: HTMLElement) {
+  const text = el.textContent ?? "";
+  const m = /^([\d,]+(?:\.\d+)?)(.*)$/.exec(text);
+  const target = m ? Number(m[1]!.replace(/,/g, "")) : 0;
+  if (!m || !target) return;
+  const decimals = (m[1]!.split(".")[1] ?? "").length;
+  const t0 = performance.now();
+  const step = (now: number) => {
+    const p = Math.min(1, (now - t0) / 1100);
+    const v = target * (1 - (1 - p) ** 3);
+    el.textContent = p < 1 ? v.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + m[2] : text;
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+if (!reduced) {
+  const counters = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) {
+          counters.unobserve(e.target);
+          countUp(e.target as HTMLElement);
+        }
+      }
+    },
+    { threshold: 0.6 },
+  );
+  for (const b of document.querySelectorAll<HTMLElement>(".stats b")) counters.observe(b);
+}
+
 // The chapter in the middle of the viewport is the current one.
 const links = new Map<string, HTMLAnchorElement>();
 for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-spy]")) links.set(a.dataset.spy!, a);

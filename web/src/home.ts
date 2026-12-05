@@ -1,11 +1,12 @@
 // The home page: a hero with the map of pandas' API, why the project exists, then nine chapters.
 // Every number comes from facts.ts (read from the repository at build time) or bench.json (the
 // scorecard), and every picture that is not a live figure is drawn by diagrams.ts from the same.
-import { abba, apiMap, crateList, crateMap, funnel, spread } from "./diagrams";
+import { abba, apiMap, crateList, crateMap, funnel, missingness, sparkline, spread } from "./diagrams";
 import { coverage, crateLines, facts, n } from "./facts";
 import { chart, fmtRatio, type Bench } from "./figures/_speedchart";
 import { blob, repo } from "./layout";
 import { escape, icon, md } from "./parts";
+import { penguins } from "./samples";
 
 const bench = facts.bench as unknown as Bench & typeof facts.bench;
 const gm = fmtRatio(bench.overall_geomean);
@@ -72,7 +73,7 @@ function hero() {
     coverage.api ? `<span class="lg-api">in the API <b>${coverage.api}</b></span>` : "",
     coverage.none ? `<span class="lg-none">not yet <b>${coverage.none}</b></span>` : "",
   ].join("");
-  return `<section class="hero" aria-labelledby="hero-h"><div class="hero-bg" aria-hidden="true"></div><div class="wrap hero-grid"><div class="hero-copy"><p class="eyebrow"><span>Open source</span><span>pandas ${facts.pandas} semantics</span><span>v${facts.version}</span></p><h1 id="hero-h" class="d1">pandas, rebuilt in <em class="g">safe&nbsp;Rust</em><span class="stop">.</span></h1><p class="lede">The pandas API, rebuilt from scratch in Rust with zero <code>unsafe</code> code. The same answers, checked against pandas ${facts.pandas} running live, and faster than pandas on ${wins} of ${bench.certified_lanes} certified benchmark lanes. Use it as a Rust crate, from Python as <code>import frankenpandas as pd</code>, or in the browser, like this page.</p><div class="cta"><a class="btn go" href="#run">See it on real data${icon("down")}</a><a class="btn ghost" href="${repo}">${icon("star")}Star on GitHub</a></div></div>
+  return `<section class="hero" aria-labelledby="hero-h"><div class="hero-bg" aria-hidden="true"></div><div class="wrap hero-grid"><div class="hero-copy"><p class="eyebrow"><span>Open source</span><span>pandas ${facts.pandas} semantics</span><span>v${facts.version}</span></p><h1 id="hero-h" class="d1">pandas, rebuilt in <em class="g">safe&nbsp;Rust</em><span class="stop">.</span></h1><p class="lede">The pandas API, rebuilt from scratch in Rust with zero <code>unsafe</code> code. The same answers, checked against pandas ${facts.pandas} running live, and faster than pandas on ${wins} of ${bench.certified_lanes} certified benchmark lanes. Use it as a Rust crate, from Python as <code>import frankenpandas as pd</code>, or in the browser, like this page.</p><div class="cta"><a class="btn go" href="#run">See it on real data${icon("down")}</a><a class="btn ghost" href="${repo}">${icon("star")}Star on GitHub</a></div><p class="live-run" data-live hidden><span class="pulse" aria-hidden="true"></span><span data-live-text></span></p></div>
 <figure class="hero-map" data-figure="hero"><figcaption class="map-head"><span class="map-title">All ${n(coverage.total)} public names in pandas ${coverage.pandas}</span><span class="map-legend">${legend}</span></figcaption><div class="map-stage">${apiMap()}<div class="map-tip" data-tip hidden></div></div></figure></div>
 <div class="wrap"><div class="strip" data-strip><div class="look"><label class="look-l" for="look">Look up a pandas name</label><div class="look-row"><input id="look" type="search" placeholder="pivot_table, str.contains, merge_asof…" autocomplete="off" spellcheck="false" data-look disabled><div class="seg-row" data-try role="group" aria-label="Examples">${["pivot_table", "merge_asof", "str.contains", "resample", "from_tuples", "cut"].map((t) => `<button type="button" class="chip" data-q="${t}" disabled>${t}</button>`).join("")}</div></div><div class="look-out" data-found aria-live="polite"><p class="muted">${n(coverage.total)} public names in pandas ${coverage.pandas}, from the project's coverage ledger (${coverage.date}). Point at a tile, or type a name.</p></div></div><div class="cover" aria-hidden="true"><b>${pct(checked)}</b><span>checked against pandas</span><i style="--a:${coverage.live / coverage.total};--b:${coverage.packet / coverage.total}"></i></div></div></div>
 <div class="wrap"><ul class="stats reveal" aria-label="FrankenPandas in numbers"><li data-tone="lime"><b>${n(checked)}</b><strong>pandas names, checked</strong><span>against live pandas ${facts.pandas}, by ${n(coverage.liveTests)} differential tests and the packet corpus</span></li><li data-tone="lime"><b>${gm}</b><strong>faster, geometric mean</strong><span>over ${bench.certified_lanes} certified lanes timed against pandas</span></li><li data-tone="pink"><b>${n(facts.packets)}</b><strong>conformance packets</strong><span>replayed against pandas ${facts.pandas} daily and on every pull request</span></li><li data-tone="violet"><b>0</b><strong>lines of unsafe</strong><span>all ${facts.crates} crates declare <code>forbid(unsafe_code)</code></span></li><li data-tone="sky"><b>${n(facts.testMarkers)}</b><strong>Rust tests</strong><span>plus ${n(facts.pytest.tests)} Python tests and ${facts.fuzzTargets} fuzz targets</span></li><li data-tone="gold"><b>14+</b><strong>file formats</strong><span>CSV to Parquet to Stata, with no Python involved</span></li></ul></div></section>`;
@@ -101,8 +102,55 @@ const leaders = topCats
   .map(([k], i) => (i ? label(k) : label(k).replace(/^./, (c) => c.toUpperCase())))
   .join(", ")
   .replace(/, ([^,]+)$/, " and $1");
-const why = `<section class="why" id="why" aria-labelledby="why-h"><div class="wrap"><header class="ch-head reveal"><p class="kick" data-tone="lime"><span class="dot" aria-hidden="true"></span>Why it exists</p><h2 id="why-h" class="d2">pandas' rules, <em class="g">without pandas' runtime</em>.</h2><p class="lede">pandas code depends on pandas' rules: rows align by label, missing values propagate, dtypes promote in fixed ways. Faster libraries change those rules, so moving to them means rewriting code and checking every result again. FrankenPandas keeps every rule and replaces the Python and C underneath with safe Rust.</p></header>
-<div class="why-grid">${matrix}<div class="uses reveal"><article class="card art" data-tone="lime"><div class="art-box wasm" aria-hidden="true"><span>frankenpandas</span><i></i><span>wasm32-wasip1</span><i></i><span class="on">this tab</span></div><h3>pandas semantics, anywhere Rust runs</h3><p>Services, command-line tools and WebAssembly builds, with no Python interpreter. Every figure on this page runs the same crates.</p></article><article class="card art" data-tone="pink"><div class="art-box same" aria-hidden="true"><div class="mini"><span>pandas ${facts.pandas}</span><i>30.0</i><i>20.0</i><i class="na">NaN</i><i>31.0</i></div><b>=</b><div class="mini fp"><span>FrankenPandas</span><i>30.0</i><i>20.0</i><i class="na">NaN</i><i>31.0</i></div></div><h3>The same answers as pandas</h3><p>Checked case by case against pandas ${facts.pandas} itself: ${n(facts.packets)} conformance packets and ${n(coverage.liveTests)} live differential tests.</p></article><article class="card art" data-tone="gold"><ul class="art-box bars" aria-label="Geometric-mean speedup by category">${catBars}</ul><h3>${leaders} gain most</h3><p>Geometric-mean speedups over pandas across the certified lanes in each category.</p></article></div></div></div></section>`;
+/* The same pipeline three ways, and the answer FrankenPandas gave for it when the page was built. */
+export const sameCode = `penguins.groupby("species").agg(mean_mass=("body_mass_g", "mean"))`;
+const pyLines = (imp: string) => [
+  [imp, true],
+  ["", false],
+  [`penguins = pd.read_csv("penguins.csv")`, false],
+  [`penguins.groupby("species").agg(`, false],
+  [`    mean_mass=("body_mass_g", "mean"),`, false],
+  [`)`, false],
+] as [string, boolean][];
+const rustLines: [string, boolean][] = [
+  ["use frankenpandas::prelude::*;", true],
+  ["use std::path::Path;", false],
+  ["", false],
+  [`let penguins = read_csv(Path::new("penguins.csv"))?;`, false],
+  ["penguins", false],
+  [`    .groupby(&["species"])?`, false],
+  [`    .agg_named(&[("mean_mass", "body_mass_g", "mean")])?`, false],
+];
+const pane = (title: string, sub: string, lines: [string, boolean][], cls: string) =>
+  `<article class="same-pane ${cls}"><p class="same-h"><b>${title}</b><span>${sub}</span></p><pre><code>${lines.map(([t, hot]) => `<span class="${hot ? "hot" : ""}">${escape(t) || " "}</span>`).join("\n")}</code></pre></article>`;
+function sameSection(out: string) {
+  return `<div class="same reveal" id="same"><div class="same-head"><h3>Change one import</h3><p>Your pandas code, unchanged, on the FrankenPandas engine. Or the same pipeline from Rust.</p></div><div class="same-panes">${pane("pandas", "Python", pyLines("import pandas as pd"), "pd")}${pane("FrankenPandas", "Python", pyLines("import frankenpandas as pd"), "fp")}${pane("FrankenPandas", "Rust", rustLines, "rs")}</div><div class="same-out"><div class="same-badge">${icon("check")}<b>The same answer</b><span>Computed by the FrankenPandas engine on the real penguins table when this page was built.</span></div><div class="same-table">${out}</div></div></div>`;
+}
+
+function why(sameOut: string) {
+  return `<section class="why" id="why" aria-labelledby="why-h"><div class="wrap"><header class="ch-head reveal"><p class="kick" data-tone="lime"><span class="dot" aria-hidden="true"></span>Why it exists</p><h2 id="why-h" class="d2">pandas' rules, <em class="g">without pandas' runtime</em>.</h2><p class="lede">pandas code depends on pandas' rules: rows align by label, missing values propagate, dtypes promote in fixed ways. Faster libraries change those rules, so moving to them means rewriting code and checking every result again. FrankenPandas keeps every rule and replaces the Python and C underneath with safe Rust.</p></header>
+${sameSection(sameOut)}<div class="why-grid">${matrix}<div class="uses reveal"><article class="card art" data-tone="lime"><div class="art-box wasm" aria-hidden="true"><span>frankenpandas</span><i></i><span>wasm32-wasip1</span><i></i><span class="on">this tab</span></div><h3>pandas semantics, anywhere Rust runs</h3><p>Services, command-line tools and WebAssembly builds, with no Python interpreter. Every figure on this page runs the same crates.</p></article><article class="card art" data-tone="pink"><div class="art-box same" aria-hidden="true"><div class="mini"><span>pandas ${facts.pandas}</span><i>30.0</i><i>20.0</i><i class="na">NaN</i><i>31.0</i></div><b>=</b><div class="mini fp"><span>FrankenPandas</span><i>30.0</i><i>20.0</i><i class="na">NaN</i><i>31.0</i></div></div><h3>The same answers as pandas</h3><p>Checked case by case against pandas ${facts.pandas} itself: ${n(facts.packets)} conformance packets and ${n(coverage.liveTests)} live differential tests.</p></article><article class="card art" data-tone="gold"><ul class="art-box bars" aria-label="Geometric-mean speedup by category">${catBars}</ul><h3>${leaders} gain most</h3><p>Geometric-mean speedups over pandas across the certified lanes in each category.</p></article></div></div></div></section>`;
+}
+
+/* ---------- What's in the box ---------- */
+// The capability surface, as the README states it, one tile per area.
+const chip = (t: string) => `<code>${escape(t)}</code>`;
+const venn = (fill: string) =>
+  `<svg viewBox="0 0 44 28" aria-hidden="true"><circle cx="16" cy="14" r="11" class="v-a${fill.includes("l") ? " on" : ""}"/><circle cx="28" cy="14" r="11" class="v-b${fill.includes("r") ? " on" : ""}"/>${fill.includes("i") ? `<path class="on" d="M22 4.9a11 11 0 0 1 0 18.2a11 11 0 0 1 0-18.2z"/>` : ""}</svg>`;
+const box = `<section class="box" id="box" aria-labelledby="box-h"><div class="wrap"><header class="ch-head reveal"><p class="kick" data-tone="sky"><span class="dot" aria-hidden="true"></span>What's in the box</p><h2 id="box-h" class="d2">The whole of pandas, <em class="g">in one Rust crate</em>.</h2><p class="lede">DataFrame and Series, every index type, groupby, windows, joins, expressions, accessors and more than fourteen file formats, with pandas' names and pandas' answers.</p></header>
+<div class="bento reveal">
+<article class="bt w6" data-tone="lime"><div class="bt-art methods" aria-hidden="true">${["loc", "iloc", "query", "eval", "assign", "merge", "join", "concat", "groupby", "agg", "transform", "pivot_table", "melt", "stack", "unstack", "explode", "crosstab", "get_dummies", "rolling", "expanding", "ewm", "resample", "shift", "diff", "pct_change", "rank", "nlargest", "describe", "corr", "cov", "fillna", "dropna", "interpolate", "combine_first", "sort_values", "drop_duplicates", "value_counts", "apply", "pipe", "to_parquet", "to_json", "to_excel"].map(chip).join("")}</div><h3><b>960+</b> DataFrame methods, <b>800+</b> on Series</h3><p>Selection, reshaping, aggregation, statistics, missing data, arithmetic, windows, time series and IO, under the names and signatures pandas uses.</p></article>
+<article class="bt w3" data-tone="sky"><div class="bt-art idx" aria-hidden="true">${["RangeIndex", "DatetimeIndex", "TimedeltaIndex", "PeriodIndex", "CategoricalIndex", "IntervalIndex", "MultiIndex"].map(chip).join("")}</div><h3>Every kind of index</h3><p>Typed indexes with their own methods, and a MultiIndex on rows and columns.</p></article>
+<article class="bt w3" data-tone="pink"><div class="bt-art joins" aria-hidden="true"><span>${venn("i")}inner</span><span>${venn("li")}left</span><span>${venn("ri")}right</span><span>${venn("lri")}outer</span><span class="txt">× cross</span><span class="txt">≈ asof</span></div><h3>Six ways to join</h3><p><code>merge_asof</code> with tolerance and <code>by</code>, validation modes, indicators and suffixes.</p></article>
+<article class="bt w4" data-tone="gold"><div class="bt-art paths" aria-hidden="true"><span>dense int keys</span><span>arena-backed</span><span>hash map</span><b>→ one answer</b></div><h3>GroupBy, three ways</h3><p>Three execution paths with property tests proving identical results, plus transform, filter, apply, rank, ohlc and more.</p></article>
+<article class="bt w4" data-tone="sky"><div class="bt-art spk" aria-hidden="true">${sparkline()}</div><h3>Windows and time series</h3><p><code>rolling</code>, <code>expanding</code>, <code>ewm</code> and <code>resample</code>, on frames and on groups.</p></article>
+<article class="bt w4" data-tone="violet"><div class="bt-art expr" aria-hidden="true"><code>df.query("\`unit price\` &gt; @floor and region != 'west'")</code></div><h3>eval() and query()</h3><p>Its own expression engine: <code>@local</code> variables, backtick columns, chained comparisons.</p></article>
+<article class="bt w4" data-tone="lime"><div class="bt-art acc" aria-hidden="true"><span><b>.str</b>50+</span><span><b>.dt</b>25+</span><span><b>.cat</b></span><span><b>.sparse</b></span><span><b>.list</b></span><span><b>.struct</b></span></div><h3>Accessors</h3><p>String, datetime, timedelta, categorical, sparse, list and struct methods, as in pandas.</p></article>
+<article class="bt w4" data-tone="gold"><div class="bt-art types" aria-hidden="true">${["Timestamp", "Timedelta", "Period", "Interval", "Int64", "Float64", "boolean", "category"].map(chip).join("")}</div><h3>Real value types</h3><p>Timestamps, periods and intervals as proper types, nullable dtypes and categoricals, with pandas' promotion rules.</p></article>
+<article class="bt w4" data-tone="pink"><div class="bt-art fmts" aria-hidden="true">${["CSV", "JSON", "Parquet", "Feather", "Arrow", "Excel", "SQL", "HTML", "XML", "Stata", "pickle", "LaTeX", "Markdown", "HDF5", "SAS", "FWF"].map((f) => `<span>${f}</span>`).join("")}</div><h3>14+ file formats</h3><p>Read and written in Rust, with no Python anywhere in the path.</p></article>
+<article class="bt w6" data-tone="violet"><div class="bt-art led" aria-hidden="true"><span><b>decision</b>repair</span><span><b>posterior</b>0.917</span><span><b>mode</b>hardened</span><span><b>record</b>EvidenceLedger</span></div><h3>A runtime with a memory</h3><p>Strict or hardened modes, a Bayesian rule for unknown input, an evidence ledger for every decision, and RaptorQ repair symbols for durable artifacts.</p></article>
+<article class="bt w6" data-tone="sky"><div class="bt-art py" aria-hidden="true"><code>&gt;&gt;&gt; import frankenpandas as pd</code><code>&gt;&gt;&gt; pd.read_parquet("trips.parquet").groupby("zone")["fare"].mean()</code></div><h3>A Python package too</h3><p>A PyO3 binding with pandas' top-level names, type stubs and prebuilt wheels, checked by ${n(facts.pytest.tests)} differential tests against pandas.</p></article>
+</div></div></section>`;
 
 /* ---------- 01 Try it ---------- */
 const run = chapter(
@@ -133,6 +181,7 @@ const align = chapter(
 );
 
 /* ---------- 03 Missing ---------- */
+const penguinGaps = missingness(penguins);
 const kinds: [string, string, string][] = [
   ["float64", "NaN", "NullKind::NaN"],
   ["Float64, Int64, boolean", "&lt;NA&gt;", "NullKind::Null"],
@@ -142,9 +191,14 @@ const kinds: [string, string, string][] = [
 const missing = chapter(
   "missing",
   `pandas has several markers for a missing value, and its nullable dtypes use three-valued logic: <code>True | NA</code> is <code>True</code>, <code>False &amp; NA</code> is <code>False</code>. FrankenPandas keeps the markers apart and stores missingness as a validity bitmap, 64 rows to a machine word, so counting present values is one popcount per word.`,
-  `<div class="fig missing reveal" id="bitmap" data-figure="nulls">${tag("Interactive · runs in this tab")}${needsJs("The missing-data figure")}</div>
+  `${sec(
+    "gaps",
+    "Every cell of a real table",
+    `The ${n(penguinGaps.rows)} penguins from the data lab: one thin column per bird, one band per field, and its ${penguinGaps.total} missing cells lit. FrankenPandas reads each as missing, exactly where pandas does.`,
+    `<div class="mm-wrap">${penguinGaps.svg}</div><p class="legend mm-legend"><span class="lg mm-on">present</span><span class="lg mm-na">missing</span><span class="mm-note">2 birds never measured · 11 with no recorded sex</span></p>`,
+  )}<div class="fig missing reveal" id="bitmap" data-figure="nulls">${tag("Interactive · runs in this tab")}${needsJs("The missing-data figure")}</div>
 <div class="sec reveal" id="kinds"><div class="sec-head"><div><h3>Which marker, for which dtype</h3><p>What pandas ${facts.pandas} shows for a missing value, and what FrankenPandas stores.</p></div></div><div class="kinds">${kinds.map(([d, p, f]) => `<div class="kind"><code class="k-d">${d}</code><b class="k-p">${p}</b><code class="k-f">${f}</code></div>`).join("")}</div><p class="aside">Faithful to the edge cases: in a nullable <code>Float64</code> column pandas stores even an explicit NaN as <code>&lt;NA&gt;</code>, while numpy's <code>float64</code> keeps the NaN. FrankenPandas makes the same distinction.</p></div>`,
-  [["bitmap", "Logic and the bitmap"], ["kinds", "Which marker, for which dtype"]],
+  [["gaps", "Real gaps"], ["bitmap", "Logic and the bitmap"], ["kinds", "Which marker, for which dtype"]],
 );
 
 /* ---------- 04 Proof ---------- */
@@ -185,10 +239,16 @@ const speed = chapter(
     "The engine builds a million orders inside WebAssembly, then groups, sorts, filters, joins and summarizes them, in a worker so the page stays live.",
     `<div class="fig scale" data-figure="scale">${tag("Live · runs in a worker in this tab")}${needsJs("The million-row figure")}</div>`,
   )}
+${sec(
+  "race",
+  "Head to head with pandas",
+  "Real medians from the certified scorecard. pandas' time is stretched to a few seconds, and FrankenPandas runs on the same clock.",
+  `<div class="fig race" data-figure="race">${tag("Real timings · pick a race")}${needsJs("The race")}</div>`,
+)}
 <div class="sec reveal" id="method"><div class="sec-head"><div><h3>How a lane earns a number</h3><p>${bench.method.warmup_iterations} warmups, then ${bench.method.paired_rounds} paired rounds in a balanced order, a bootstrap of the ratio (${n(bench.method.bootstrap_resamples)} resamples), and a gate against a null run.</p></div>${more(blob("artifacts/perf/SCORECARD.md"), "SCORECARD.md")}</div><div class="method">${funnel(bench as never)}<div class="method-side">${abba(bench.method.order, bench.method.paired_rounds)}<p class="muted">Alternating the order spreads clock drift and background load evenly over both libraries.</p></div></div></div>
 <div class="fig speed reveal" id="lanes" data-figure="speed">${tag("Every certified lane · select a dot for details")}<div class="chart-wrap" data-chart>${chart(bench, false)}</div><div class="lane-detail" data-detail aria-live="polite"><p class="muted">Select a dot, or focus the chart and use the arrow keys, to see a lane's timings and confidence interval.</p></div></div>
 <div class="cards two reveal" id="wins"><article class="card" data-tone="lime"><h3>Half the lanes run ${spreadInfo.q1} to ${spreadInfo.q3} faster</h3>${spreadInfo.html}<p>The median certified lane is ${spreadInfo.med} faster than pandas. At the top, a lazy transpose reads one column without building the rest, 533× faster.</p><p class="muted">Measured on an ${escape(host.cpu.replace(/ \d+-Cores$/, ""))} (${host.physical_cores} cores, Linux ${escape(host.kernel.replace(/-generic$/, ""))}); the newest row is dated ${bench.newest_row}.</p></article><article class="card" data-tone="lime"><h3>The best lane in every category</h3><div class="tbl" tabindex="0" role="region" aria-label="The fastest certified lane in each category"><table class="best"><thead><tr><th scope="col">category</th><th scope="col">workload</th><th scope="col">size</th><th scope="col">speedup</th></tr></thead><tbody>${bestRows}</tbody></table></div></article></div>`,
-  [["million", "A million rows, live"], ["method", "How a lane earns a number"], ["lanes", "Every certified lane"], ["wins", "The biggest wins"]],
+  [["million", "A million rows, live"], ["race", "Head to head"], ["method", "How a lane earns a number"], ["lanes", "Every certified lane"], ["wins", "The biggest wins"]],
 );
 
 /* ---------- 06 Safety ---------- */
@@ -267,6 +327,7 @@ const start = chapter(
 <nav class="docs reveal" aria-label="Project documents"><a href="${repo}"><b>GitHub</b><span>source, issues, releases</span></a><a href="${blob("README.md")}"><b>README</b><span>the full tour, from architecture to the migration guide</span></a><a href="https://docs.rs/frankenpandas"><b>docs.rs</b><span>the API reference, crate by crate</span></a><a href="${blob("artifacts/perf/SCORECARD.md")}"><b>SCORECARD.md</b><span>every certified benchmark lane</span></a></nav>`,
 );
 
-export function home() {
-  return hero() + why + run + align + missing + proof + speed + safety + formats + engine + start;
+/** `sameOut` is the table the engine returned for `sameCode` at build time. */
+export function home(sameOut: string) {
+  return hero() + why(sameOut) + box + run + align + missing + proof + speed + safety + formats + engine + start;
 }

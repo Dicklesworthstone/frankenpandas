@@ -1,8 +1,9 @@
 // The map of pandas' API in the hero. The build drew one tile per public pandas name (diagrams.ts);
 // this names a tile under the pointer, looks names up, lights the matches, and for a method the
 // playground runs, offers an example line there.
+import { callInWorker } from "../client/engine";
 import { playExamples } from "../samples";
-import { h, handToPlayground } from "./lib";
+import { h, handToPlayground, ms } from "./lib";
 
 declare const FP_API: string;
 declare const FP_API_DATE: string;
@@ -191,6 +192,23 @@ export default async function hero(el: HTMLElement) {
     if (hits.length > 6) list.push(h("p", { class: "muted" }, `and ${hits.length - 6} more, lit on the map`));
     select(hits[0]!, true);
   }
+  // Once the page is idle, the engine builds a million rows and groups them, in a worker, and the
+  // hero says how long that took in this tab.
+  const live = root.querySelector<HTMLElement>("[data-live]");
+  if (live) {
+    const rows = innerWidth < 700 ? 500_000 : 1_000_000;
+    const go = () =>
+      callInWorker<{ build_ms: number; steps: { ms: number }[] }>("core", { op: "scale", rows, steps: 1 })
+        .then((r) => {
+          if (!r.ok || !r.data.steps[0]) return;
+          live.querySelector("[data-live-text]")!.textContent = `Just now, in this tab: ${rows.toLocaleString("en-US")} rows built in ${ms(r.data.build_ms)} and grouped in ${ms(r.data.steps[0].ms)}.`;
+          live.hidden = false;
+        })
+        .catch(() => {});
+    if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 4000 });
+    else setTimeout(go, 1500);
+  }
+
   input.disabled = false;
   for (const b of tries) b.disabled = false;
   input.addEventListener("input", () => search(input.value));
