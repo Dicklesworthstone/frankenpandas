@@ -198,9 +198,9 @@ const jobs = (coreBytes: number): Job[] => [
     proof: ["3", "actions priced for every decision: allow, repair, reject"],
   },
   {
-    title: "Ship a small, safe dependency",
+    title: "Keep the dependency tree short and safe",
     today: "A Python runtime, numpy and compiled C extensions in every image.",
-    now: `One Rust crate, no <code>unsafe</code> in any of its ${facts.crates} crates, and a supply-chain test that keeps an async runtime out of the build.`,
+    now: `A single Rust dependency, no <code>unsafe</code> in any of the ${facts.crates} crates behind it, and a supply-chain test that keeps an async runtime out of the build.`,
     proof: ["0", "lines of unsafe code"],
   },
 ];
