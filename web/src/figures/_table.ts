@@ -13,6 +13,8 @@ interface Rows {
   /** A MultiIndex: each level's labels, outermost first, and the level names. */
   index_levels?: string[][];
   index_names?: (string | null)[];
+  /** A result longer than the engine sends back (a reader's large file): its full length. */
+  rows_total?: number;
 }
 export interface FrameOut extends Rows {
   kind: "frame";
@@ -88,14 +90,14 @@ export function tableHtml(out: Out, opts: TableOpts = {}): string {
   let rows: number;
   let shape: string;
   if (out.kind === "frame") {
-    rows = out.cells.length;
+    rows = out.rows_total ?? out.cells.length;
     head = `<tr>${corners(out)}${out.columns.map((c, i) => `<th scope="col">${esc(c)}${out.dtypes?.[i] ? `<small>${esc(out.dtypes[i]!)}</small>` : ""}</th>`).join("")}</tr>`;
     out.cells.slice(0, max).forEach((row, r) => {
       body += tr(r, `${labelCells(out, r)}${row.map((c, j) => td(c, opts.marks?.[r]?.[j])).join("")}`);
     });
     shape = `${rows} row${rows === 1 ? "" : "s"} × ${out.columns.length} column${out.columns.length === 1 ? "" : "s"}`;
   } else {
-    rows = out.values.length;
+    rows = out.rows_total ?? out.values.length;
     head = `<tr>${corners(out)}<th scope="col">${esc(out.name ?? "") || '<span class="sr">values</span>'}${out.dtype ? `<small>${esc(out.dtype)}</small>` : ""}</th></tr>`;
     out.values.slice(0, max).forEach((c, r) => {
       body += tr(r, `${labelCells(out, r)}${td(c, opts.marks?.[r]?.[0])}`);

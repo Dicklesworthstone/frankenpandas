@@ -55,11 +55,16 @@ const lit = (s: string) => JSON.stringify(s);
  */
 function recipesFor(types: [string, string][], distinct: Map<string, number>, rows: number): Recipe[] {
   const t = MINE;
+  const count = (c: string) => distinct.get(c) ?? 0;
   const isNum = (d: string) => /^(u?int|float|Int|UInt|Float)/.test(d);
-  const measures = types.filter(([c, d]) => isNum(d) && (distinct.get(c) ?? 0) > 2 && !(/int/i.test(d) && distinct.get(c) === rows)).map(([c]) => c);
-  const cats = types.filter(([c, d]) => !isNum(d) && (distinct.get(c) ?? 0) >= 2 && (distinct.get(c) ?? 0) <= 50).map(([c]) => c);
-  const [cat] = cats;
-  const [num] = measures;
+  // A row number: integers, all different, in a table long enough for that to mean something.
+  const isId = (c: string, d: string) => /int/i.test(d) && count(c) === rows && (rows >= 50 || /(^|_)id$/i.test(c));
+  const measures = types.filter(([c, d]) => isNum(d) && count(c) > 2 && !isId(c, d)).map(([c]) => c);
+  const cats = types.filter(([c, d]) => !isNum(d) && count(c) >= 2 && count(c) <= 50).map(([c]) => c);
+  // The category with the fewest groups (three or more, if any has that many) reads best; the
+  // measure with the most distinct values is the most continuous. Ties keep the file's order.
+  const [cat] = [...cats].sort((a, b) => (count(a) < 3 ? 100 : 0) + count(a) - ((count(b) < 3 ? 100 : 0) + count(b)));
+  const [num] = [...measures].sort((a, b) => count(b) - count(a));
   const out: Recipe[] = [
     { title: "First rows", code: `${t}.head(8)`, note: "Your file as read_csv parsed it, with the dtype it inferred under each column's name." },
     { title: "Summary statistics", code: `${t}.describe()`, note: "Count, mean, spread and quartiles of every numeric column." },
@@ -67,7 +72,7 @@ function recipesFor(types: [string, string][], distinct: Map<string, number>, ro
     { title: "Column types", code: `${t}.dtypes`, note: "The dtype read_csv inferred for each column." },
   ];
   if (cat) out.push({ title: `Most common ${cat}`, code: `${t}[${lit(cat)}].value_counts().head(8).plot.barh()`, note: `The most frequent values of ${cat}, counted and drawn by FrankenPandas.` });
-  if (cat && num) out.push({ title: `${num} by ${cat}`, code: `${t}.groupby(${lit(cat)})[${lit(num)}].mean().sort_values(ascending=False)`, note: `The mean ${num} for each ${cat}, largest first.` });
+  if (cat && num) out.push({ title: `Mean ${num} by ${cat}`, code: `${t}.groupby(${lit(cat)})[${lit(num)}].mean().sort_values(ascending=False)`, note: `The mean ${num} for each ${cat}, largest first.` });
   if (num) out.push({ title: `Spread of ${num}`, code: `${t}[${lit(num)}].plot.hist()`, note: `How the values of ${num} are distributed, as a histogram FrankenPandas draws.` });
   if (num) out.push({ title: `Largest ${num}`, code: `${t}.nlargest(5, ${lit(num)})`, note: `The five rows with the largest ${num}.` });
   if (measures.length >= 2) {
@@ -84,6 +89,10 @@ export default function lab(el: HTMLElement) {
   let ds = builtIn[0]!;
   let mine: LabSet | null = null;
   let current = 0;
+  // The dataset the reader last chose, which a file still being read must not override.
+  let wanted = ds.name;
+  // Bumped whenever the view changes, so an answer that arrives for an older view is dropped.
+  let view = 0;
 
   const meta = h("div", { class: "lab-meta" });
   const fill = (...parts: (Node | null)[]) => meta.replaceChildren(...parts.filter((p): p is Node => p !== null));
@@ -99,6 +108,7 @@ export default function lab(el: HTMLElement) {
     ds.name,
     (v) => {
       tour(false);
+      wanted = v;
       if (v === MINE) {
         if (mine) show(mine);
         else empty();
@@ -108,7 +118,8 @@ export default function lab(el: HTMLElement) {
     },
   );
   const playLabel = h("span", {}, "Play the tour");
-  const play = h("button", { type: "button", class: "tour", "aria-pressed": "false", onclick: () => tour(!touring) }, h("span", { class: "tour-i", "aria-hidden": "true" }), playLabel);
+  // Its label says what a press does (play or pause), so it is a plain button, not a toggle.
+  const play = h("button", { type: "button", class: "tour", onclick: () => tour(!touring) }, h("span", { class: "tour-i", "aria-hidden": "true" }), playLabel);
   el.style.setProperty("--dwell", `${DWELL}ms`);
 
   // A file, dropped anywhere on the figure or chosen with the button.
@@ -157,6 +168,16 @@ export default function lab(el: HTMLElement) {
     el.classList.remove("dragging");
     void read(e.dataTransfer.files[0]!);
   });
+  // A file let go just outside the figure would otherwise open in place of the page: elsewhere a
+  // drop is refused, with the no-drop cursor.
+  window.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types.includes("Files") || el.contains(e.target as Node)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "none";
+  });
+  window.addEventListener("drop", (e) => {
+    if (e.dataTransfer?.types.includes("Files") && !el.contains(e.target as Node)) e.preventDefault();
+  });
 
   // The tour steps through the dataset's analyses on its own, each held for DWELL, and stops at
   // the last one, when the reader picks something, or when the figure leaves the screen.
@@ -166,7 +187,6 @@ export default function lab(el: HTMLElement) {
     touring = on && !el.classList.contains("lab-empty");
     clearTimeout(timer);
     el.classList.toggle("touring", touring);
-    play.setAttribute("aria-pressed", String(touring));
     playLabel.textContent = touring ? "Pause the tour" : "Play the tour";
     if (touring) void step(current + 1 < ds.recipes.length ? current + 1 : 0);
   }
@@ -187,6 +207,7 @@ export default function lab(el: HTMLElement) {
   function show(d: LabSet) {
     ds = d;
     current = 0;
+    view++;
     el.classList.remove("lab-empty");
     play.disabled = false;
     drawList();
@@ -194,6 +215,7 @@ export default function lab(el: HTMLElement) {
   }
   /** "Your own CSV" before a file: the drop zone in place of the analyses. */
   function empty() {
+    view++;
     el.classList.add("lab-empty");
     play.disabled = true;
     meta.replaceChildren(h("p", {}, "Any CSV with a header row: sales, logs, survey answers, an export from a spreadsheet."));
@@ -215,8 +237,10 @@ export default function lab(el: HTMLElement) {
 
   async function read(f: File) {
     tour(false);
+    wanted = MINE;
     markMine();
-    if (!mine) empty();
+    // While it is read, the drop zone shows, unless an earlier file of the reader's is on show.
+    if (ds !== mine || el.classList.contains("lab-empty")) empty();
     if (f.size > LIMIT) {
       status(line, `${f.name} is ${kb(f.size)}; this page reads files up to ${LIMIT / 1e6} MB.`, "err");
       return;
@@ -224,10 +248,12 @@ export default function lab(el: HTMLElement) {
     el.classList.add("busy");
     status(line, `Reading ${f.name} (${kb(f.size)}) with FrankenPandas' read_csv…`, "wait");
     try {
-      const csv = (await f.text()).replace(/^﻿/, "").replace(/\r\n?/g, "\n");
-      if (!csv.trim() || !csv.includes("\n")) throw Error("it needs a header row and at least one row of data");
+      // Line endings as one "\n", and no blank lines at the end (read_csv skips those).
+      const csv = `${(await f.text()).replace(/^﻿/, "").replace(/\r\n?/g, "\n").replace(/\n+$/, "")}\n`;
+      const rows = countRows(csv);
+      if (rows < 1) throw Error("it needs a header row and at least one row of data");
       const ask = async (src: string) => {
-        const r = await callInWorker<Reply>("core", { op: "run", tables: { [MINE]: csv }, ...parse(src, [MINE]) });
+        const r = await callInWorker<Reply>("core", { op: "run", large: true, tables: { [MINE]: csv }, ...parse(src, [MINE]) });
         if (!r.ok) throw Error(r.error);
         return r.data as unknown as { index: string[]; values: { t: string }[] };
       };
@@ -235,7 +261,6 @@ export default function lab(el: HTMLElement) {
       const uniq = await ask(`${MINE}.nunique()`);
       const pairs = types.index.map((c, i) => [String(c), types.values[i]!.t] as [string, string]);
       const distinct = new Map(uniq.index.map((c, i) => [String(c), Number(uniq.values[i]!.t)]));
-      const rows = countRows(csv);
       mine = {
         name: MINE,
         label: "Your own CSV",
@@ -250,9 +275,10 @@ export default function lab(el: HTMLElement) {
       document.dispatchEvent(new CustomEvent("fp:tables"));
       const radio = [...switcher.querySelectorAll<HTMLButtonElement>('[role="radio"]')].at(-1);
       if (radio) radio.textContent = `Your CSV · ${rows.toLocaleString("en-US")} rows`;
-      show(mine);
+      // The reader may have picked another dataset while the file was read; it waits under its button.
+      if (wanted === MINE) show(mine);
     } catch (e) {
-      status(line, `FrankenPandas could not read ${f.name}: ${e instanceof Error ? e.message : e}`, "err");
+      if (wanted === MINE) status(line, `FrankenPandas could not read ${f.name}: ${e instanceof Error ? e.message : e}`, "err");
     } finally {
       el.classList.remove("busy");
     }
@@ -299,6 +325,7 @@ export default function lab(el: HTMLElement) {
   const run = latest(async (i: number) => {
     current = i;
     const d = ds;
+    const seen = view;
     const r = d.recipes[i]!;
     list.querySelectorAll<HTMLButtonElement>(".recipe").forEach((b, j) => b.setAttribute("aria-pressed", String(j === i)));
     // On a phone the list is a strip that scrolls sideways; keep the chosen analysis in it.
@@ -313,8 +340,8 @@ export default function lab(el: HTMLElement) {
     status(line, "Running…", "wait");
     try {
       // A reader's file can be large, so it is read in the worker and the page stays responsive.
-      const reply = await (d.mine ? callInWorker : call)<Reply>("core", { op: "run", tables: { [d.name]: d.csv }, ...parse(r.code, [d.name]) });
-      if (ds !== d) return;
+      const reply = await (d.mine ? callInWorker : call)<Reply>("core", { op: "run", large: Boolean(d.mine), tables: { [d.name]: d.csv }, ...parse(r.code, [d.name]) });
+      if (seen !== view) return;
       if (!reply.ok) throw Error(reply.error);
       const o = reply.data;
       let out = "a plot";
@@ -322,12 +349,14 @@ export default function lab(el: HTMLElement) {
         result.replaceChildren(plot(o.svg, `${r.title}: a plot drawn by FrankenPandas`));
       } else {
         result.replaceChildren(h("div", { html: tableHtml(o, { maxRows: 10, label: r.title }) }));
-        const x = o as { kind?: string; cells?: unknown[]; values?: unknown[] };
-        out = x.kind === "frame" ? `${x.cells?.length ?? 0} rows` : x.kind === "series" ? `${x.values?.length ?? 0} values` : "one value";
+        const x = o as { kind?: string; cells?: unknown[]; values?: unknown[]; rows_total?: number };
+        const len = (x.rows_total ?? (x.kind === "frame" ? x.cells?.length : x.values?.length) ?? 0).toLocaleString("en-US");
+        out = x.kind === "frame" ? `${len} rows` : x.kind === "series" ? `${len} values` : "one value";
       }
       note.textContent = r.note;
       status(line, `${d.rows.toLocaleString("en-US")} rows in, ${out} out, in ${ms(reply.ms)}, in this tab.${d.mine ? " Nothing left your machine." : ""}`, "ok");
     } catch (e) {
+      if (seen !== view) return;
       result.replaceChildren();
       status(line, `The engine could not run this: ${e instanceof Error ? e.message : e}`, "err");
     } finally {

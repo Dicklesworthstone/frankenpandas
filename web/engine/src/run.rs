@@ -8,7 +8,7 @@
 //! method that is not wired, so the page never answers a different call from the
 //! one that was typed.
 
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
 
 use frankenpandas::prelude::*;
 use serde_json::{Map, Value, json};
@@ -19,9 +19,24 @@ use crate::{fail, table};
 const MAX_ROWS: usize = 5_000;
 /// The most cells (rows × columns) the result of any one call may have.
 const MAX_CELLS: usize = 200_000;
+/// The same limits for a reader's own file (`"large": true`), which the page runs in a worker.
+/// Its answer still goes back as at most `MAX_ROWS` rows and `MAX_CELLS` cells.
+const LARGE_ROWS: usize = 2_000_000;
+const LARGE_CELLS: usize = 30_000_000;
 const MAX_STEPS: usize = 16;
 /// The position of a keyword-only parameter: it has none.
 const KEYWORD: usize = usize::MAX;
+
+thread_local! {
+    /// This request's limits on rows and cells: one request runs per process.
+    static LIMITS: Cell<(usize, usize)> = const { Cell::new((MAX_ROWS, MAX_CELLS)) };
+}
+fn max_rows() -> usize {
+    LIMITS.with(|l| l.get().0)
+}
+fn max_cells() -> usize {
+    LIMITS.with(|l| l.get().1)
+}
 
 const FRAME_WIRED: &str = "[] selection, query, eval, head, tail, sort_values, sort_index, describe, isna, dropna, fillna, nlargest, nsmallest, groupby, pivot_table, melt, merge, set_index, reset_index, cumsum, corr, rolling, value_counts, T, dtypes, plot and the reductions sum, mean, min, max, median, std, var, prod, count and nunique";
 const SERIES_WIRED: &str = "sum, mean, min, max, median, prod, std, var, count, nunique, value_counts, cumsum, describe, isna, dropna, fillna, head, tail, sort_values, nlargest, nsmallest, between, rolling, to_frame, str and plot";
@@ -65,9 +80,10 @@ impl State {
             Self::Series(s) => (s.len(), 1),
             _ => return Ok(()),
         };
-        if rows > MAX_ROWS || rows.saturating_mul(cols) > MAX_CELLS {
+        let (most, cells) = (max_rows(), max_cells());
+        if rows > most || rows.saturating_mul(cols) > cells {
             return Err(format!(
-                "{} returned {rows} rows × {cols} columns; this page runs up to {MAX_ROWS} rows and {MAX_CELLS} cells",
+                "{} returned {rows} rows × {cols} columns; this page runs up to {most} rows and {cells} cells",
                 c.shown()
             ));
         }
@@ -432,10 +448,11 @@ fn tables(request: &Value) -> Result<BTreeMap<String, DataFrame>, String> {
     for (name, csv) in tables {
         let csv = csv.as_str().ok_or("a table should be CSV text")?;
         let df = read_csv_str(csv).map_err(|e| format!("{name}: {e}"))?;
-        if df.len() > MAX_ROWS {
+        if df.len() > max_rows() {
             return Err(format!(
-                "{name} has {} rows; this page runs up to {MAX_ROWS}",
-                df.len()
+                "{name} has {} rows; this page runs up to {}",
+                df.len(),
+                max_rows()
             ));
         }
         frames.insert(name.clone(), df);
@@ -447,6 +464,17 @@ fn tables(request: &Value) -> Result<BTreeMap<String, DataFrame>, String> {
 /// that raised, with `to: null`.
 pub fn run(request: &Value) -> Result<Value, Value> {
     let error = |e: String, trace: &[Value]| json!({ "error": e, "trace": trace });
+    let large = request
+        .get("large")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    LIMITS.with(|l| {
+        l.set(if large {
+            (LARGE_ROWS, LARGE_CELLS)
+        } else {
+            (MAX_ROWS, MAX_CELLS)
+        });
+    });
     let frames = tables(request).map_err(|e| error(e, &[]))?;
     let start = request.get("start").and_then(Value::as_str).unwrap_or("df");
     let first = frames
@@ -491,7 +519,33 @@ pub fn run(request: &Value) -> Result<Value, Value> {
             }
         }
     }
+    // A long result from a reader's file goes back as its first MAX_ROWS rows and its full length,
+    // as pandas prints a long frame in part. One too wide to send even so (say, the transpose of a
+    // long file) is refused.
+    if let State::Frame(df) = &state {
+        let cols = df.column_names().len();
+        if MAX_ROWS.min(df.len()).saturating_mul(cols) > MAX_CELLS {
+            return Err(error(
+                format!("the answer has {cols} columns; this page shows up to {MAX_CELLS} cells"),
+                &trace,
+            ));
+        }
+    }
+    let first = |n: usize| i64::try_from(MAX_ROWS.min(n)).unwrap_or(i64::MAX);
     let mut out = match &state {
+        State::Frame(df) if df.len() > MAX_ROWS => {
+            let mut o = table::frame(
+                &df.head(first(df.len()))
+                    .map_err(|e| error(fail(e), &trace))?,
+            );
+            o["rows_total"] = json!(df.len());
+            o
+        }
+        State::Series(s) if s.len() > MAX_ROWS => {
+            let mut o = table::series(&s.head(first(s.len())).map_err(|e| error(fail(e), &trace))?);
+            o["rows_total"] = json!(s.len());
+            o
+        }
         State::Frame(df) => table::frame(df),
         State::Series(s) => table::series(s),
         State::Scalar(v) => table::scalar(v),
@@ -640,6 +694,14 @@ fn plot(df: &DataFrame, from_series: bool, kind: &str) -> Result<String, String>
     let numeric = numeric_columns(df, false);
     if numeric.is_empty() {
         return Err("TypeError: no numeric data to plot".to_owned());
+    }
+    // Line, bar, area and pie draw one mark per row; histograms, box plots and densities summarize
+    // any number. A reader's long file is plotted the second way, or after an aggregation.
+    if !matches!(kind, "hist" | "box" | "kde" | "density") && df.len() > MAX_ROWS {
+        return Err(format!(
+            "plot.{kind} draws one mark per row, and this has {} rows; this page draws up to {MAX_ROWS}. Aggregate first, or try .hist()",
+            df.len()
+        ));
     }
     let data = df.select_columns(&numeric).map_err(fail)?;
     match kind {
@@ -960,11 +1022,12 @@ fn merge(df: &DataFrame, c: &Call, frames: &BTreeMap<String, DataFrame>) -> Resu
         need_column(right, k)?;
     }
     let rows = df.len().saturating_mul(right.len());
-    if cross && rows > MAX_ROWS {
+    if cross && rows > max_rows() {
         return Err(format!(
-            "a cross merge of {} by {} rows makes {rows} rows; this page runs up to {MAX_ROWS}",
+            "a cross merge of {} by {} rows makes {rows} rows; this page runs up to {}",
             df.len(),
-            right.len()
+            right.len(),
+            max_rows()
         ));
     }
     let m = frankenpandas::merge_dataframes_on(df, right, &refs(&on), how).map_err(fail)?;

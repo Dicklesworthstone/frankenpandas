@@ -188,6 +188,26 @@ describe.skipIf(!have)("engine", () => {
     expect(one.steps[0].code).toContain("groupby");
   });
 
+  test("a reader's own file runs past the page's own limits, and long results come back in part", async () => {
+    const csv = ["id,city,units", ...Array.from({ length: 70_000 }, (_, i) => `${i},${["Austin", '"Portland, OR"', "Miami"][i % 3]},${i % 7}`)].join("\n");
+    const run = (code: string, large: boolean) => call("core", { op: "run", large, tables: { data: csv }, ...parse(code, ["data"]) });
+    // The page's tables stay small; a file the reader brings may be long.
+    expect((await run("data.head(3)", false)).error).toContain("this page runs up to 5000");
+    const sums = await run('data.groupby("city")["units"].sum()', true);
+    expect(sums.ok).toBe(true);
+    expect(sums.index).toEqual(["Austin", "Miami", "Portland, OR"]);
+    // A result longer than the page shows: its first rows, and its full length.
+    const all = await run("data.isna()", true);
+    expect(all.ok).toBe(true);
+    expect(all.cells).toHaveLength(5000);
+    expect(all.rows_total).toBe(70_000);
+    // Too wide to send even in part: the transpose has a column per row.
+    expect((await run("data.T", true)).error).toContain("70000 columns");
+    // A histogram summarizes any number of rows; a line draws one mark per row, so it is refused.
+    expect((await run('data["units"].plot.hist()', true)).kind).toBe("svg");
+    expect((await run('data["units"].plot.line()', true)).error).toContain("one mark per row");
+  });
+
   test("the change-one-import answer is pandas' answer", async () => {
     const reply = await call("core", { op: "run", tables: { penguins }, ...parse(`penguins.groupby("species").agg(mean_mass=("body_mass_g", "mean"))`, ["penguins"]) });
     expect(reply.ok).toBe(true);

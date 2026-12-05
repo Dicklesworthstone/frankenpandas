@@ -1,18 +1,21 @@
 // The playground: one editable line of pandas, split into calls by _parse.ts and run by the engine
 // (engine/src/run.rs), with the type each call returns and the result as pandas would print it.
-import { call } from "../client/engine";
+import { call, callInWorker } from "../client/engine";
 import { playExamples, tables } from "../samples";
 import { parse, ParseError, type Parsed, type Value } from "./_parse";
 import { tableHtml, type Out } from "./_table";
-import { fitPlot, h, highlight, latest, ms, status, takeHandoff } from "./lib";
+import { fitPlot, h, highlight, latest, ms, status, takeHandoff, userTables } from "./lib";
 
 interface Reply {
   /** The calls that ran; on an error, the last is the one that raised, with `to: null`. */
   trace?: { m: string; from: string; to: string | null }[];
 }
 
-const names = Object.keys(tables);
+/** The page's tables, then any the reader brought (which take a name the page does not use). */
+const names = () => [...Object.keys(tables), ...userTables.keys()];
 const methodLabel = (m: string) => (m === "__getitem__" ? "[ ]" : m === "__call__" ? "( )" : m);
+const helpText = () =>
+  `Enter runs the line. The tables are named penguins, lanes, df and regions${userTables.size ? `, and ${[...userTables.keys()].join(", ")} holds your file` : ""}.`;
 
 /** The tables a line names (the one it starts from, and any passed as an argument), and no others. */
 function used(p: Parsed): Record<string, string> {
@@ -25,7 +28,9 @@ function used(p: Parsed): Record<string, string> {
     }
   };
   for (const s of p.steps) [...s.a, ...Object.values(s.k)].forEach(visit);
-  return Object.fromEntries([...found].filter((t) => t in tables).map((t) => [t, tables[t as keyof typeof tables]]));
+  return Object.fromEntries(
+    [...found].flatMap((t) => (t in tables ? [[t, tables[t as keyof typeof tables]]] : userTables.has(t) ? [[t, userTables.get(t)!]] : [])),
+  );
 }
 
 export default function play(el: HTMLElement) {
@@ -36,7 +41,8 @@ export default function play(el: HTMLElement) {
   const shade = h("pre", { class: "ed-hl", "aria-hidden": "true" });
   const runBtn = h("button", { type: "button", class: "btn go sm run" }, "Run");
   const editor = h("div", { class: "editor" }, h("span", { class: "prompt" }, ">>>"), h("div", { class: "ed" }, shade, input), runBtn);
-  const help = h("p", { class: "help", id: "play-help" }, "Enter runs the line. The tables are named penguins, lanes, df and regions.");
+  const help = h("p", { class: "help", id: "play-help" }, helpText());
+  document.addEventListener("fp:tables", () => (help.textContent = helpText()));
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Example lines" });
   for (const e of playExamples) chips.append(h("button", { type: "button", class: "chip", onclick: () => load(e.code) }, e.label));
 
@@ -51,7 +57,8 @@ export default function play(el: HTMLElement) {
   data.addEventListener("toggle", async () => {
     if (!data.open || shown) return;
     shown = true;
-    for (const name of names) {
+    // The page's own tables; a reader's file is already on show in the data lab.
+    for (const name of Object.keys(tables)) {
       const t = tables[name as keyof typeof tables];
       const reply = await call<Out & { ok: boolean }>("core", { op: "run", tables: { [name]: t }, start: name, steps: [] }).catch(() => null);
       if (reply?.ok) data.append(h("div", { class: "data-t" }, h("p", { class: "data-name" }, h("code", {}, name)), h("div", { html: tableHtml(reply.data, { caption: name, label: `Input table ${name}`, maxRows: 8 }) })));
@@ -95,7 +102,7 @@ export default function play(el: HTMLElement) {
     }
     let parsed;
     try {
-      parsed = parse(src, names);
+      parsed = parse(src, names());
     } catch (e) {
       if (!(e instanceof ParseError)) {
         out.replaceChildren();
@@ -116,7 +123,10 @@ export default function play(el: HTMLElement) {
     status(line, "Running…", "wait");
     el.classList.add("busy");
     try {
-      const reply = await call<Out & Reply & { ok: boolean; error?: string }>("core", { op: "run", tables: used(parsed), ...parsed });
+      const given = used(parsed);
+      // A reader's file can be large: it is read in the worker, so the page stays responsive.
+      const large = Object.keys(given).some((t) => userTables.has(t));
+      const reply = await (large ? callInWorker : call)<Out & Reply & { ok: boolean; error?: string }>("core", { op: "run", large, tables: given, ...parsed });
       trace.replaceChildren(
         h("li", { class: "t-start" }, h("code", {}, parsed.start), h("span", {}, "DataFrame")),
         ...(reply.data.trace ?? []).map((t) =>

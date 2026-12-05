@@ -69,6 +69,10 @@ export function takeHandoff() {
   return code;
 }
 
+/** Tables the reader brought (a CSV dropped on the data lab), by name, as CSV text. The playground
+ * can use them too; "fp:tables" announces a change. They never leave the tab. */
+export const userTables = new Map<string, string>();
+
 /** One line of pandas, highlighted: strings, numbers, keywords, keyword arguments, method names. */
 export function highlight(code: string): string {
   const esc = (x: string) => x.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
