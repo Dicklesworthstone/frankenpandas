@@ -39,6 +39,55 @@ export const lanes = [
 
 export const tables = { df: orders, regions, penguins, lanes };
 
+/** One line of analysis for the data lab, with what its answer shows. */
+export interface Recipe {
+  title: string;
+  code: string;
+  /** True of this data; engine.test.ts checks each against the engine's answer. */
+  note: string;
+}
+export interface Dataset {
+  name: "penguins" | "lanes";
+  label: string;
+  csv: string;
+  source: string;
+  recipes: Recipe[];
+}
+
+/** The data lab's two datasets and their analyses, in the order the figure lists them. */
+export const labDatasets: Dataset[] = [
+  {
+    name: "penguins",
+    label: "Palmer penguins",
+    csv: penguins,
+    source: "344 penguins measured at Palmer Station, Antarctica, 2007–2009. Real gaps included. CC0, from the palmerpenguins project.",
+    recipes: [
+      { title: "Body mass by species", code: `penguins.groupby("species")["body_mass_g"].mean().plot.bar()`, note: "Gentoo average 5,076 g, about 1.4 kg more than Adelie. The two unmeasured birds are skipped, as pandas skips them." },
+      { title: "Who lives where", code: `penguins.pivot_table(values="body_mass_g", index="species", columns="island", aggfunc="count")`, note: "Gentoo live only on Biscoe and Chinstrap only on Dream. Species and island pairs with no birds come back NaN, exactly as in pandas." },
+      { title: "The real gaps", code: `penguins.isna().sum()`, note: "Two birds were never measured and eleven have no recorded sex. The CSV's NA cells come in as missing values, as pandas reads them." },
+      { title: "Heavier by sex", code: `penguins.pivot_table(values="body_mass_g", index="species", columns="sex", aggfunc="mean")`, note: "Males are heavier in every species; Gentoo males average 5,485 g." },
+      { title: "Flipper lengths", code: `penguins["flipper_length_mm"].plot.hist()`, note: "Two humps: the smaller Adelie and Chinstrap, and the larger Gentoo. The SVG is drawn by FrankenPandas itself." },
+      { title: "What goes with mass", code: `penguins[["bill_length_mm", "bill_depth_mm", "flipper_length_mm", "body_mass_g"]].corr()`, note: "Flipper length and body mass move together, with a correlation of 0.87." },
+      { title: "The heaviest five", code: `penguins.nlargest(5, "body_mass_g")`, note: "All five are male Gentoo from Biscoe, led by one at 6,300 g." },
+      { title: "A query string", code: `penguins.query("species == 'Gentoo' and body_mass_g > 5500")`, note: "28 penguins. The string is parsed and evaluated by fp-expr, FrankenPandas' own expression engine." },
+      { title: "Summary statistics", code: `penguins.describe()`, note: "Count, mean, spread and quartiles of every numeric column, with the missing values left out of each." },
+    ],
+  },
+  {
+    name: "lanes",
+    label: "Its own benchmarks",
+    csv: lanes,
+    source: "The 146 certified benchmark lanes against pandas: FrankenPandas analyzing its own results.",
+    recipes: [
+      { title: "The six fastest categories", code: `lanes.groupby("category")["ratio"].median().nlargest(6).sort_values().plot.barh()`, note: "String operations lead, with a median speedup of 10×; joins follow at 8.6×." },
+      { title: "The biggest wins", code: `lanes.nlargest(6, "ratio")[["workload", "size", "ratio"]]`, note: "Up to 533× faster: a lazy transpose reads one column without building the rest." },
+      { title: "Single-thread wins", code: `lanes.query("threads == 1 and ratio > 10")[["workload", "size", "ratio"]]`, note: "Twenty lanes are more than 10× faster with FrankenPandas on one thread." },
+      { title: "What was measured", code: `lanes["category"].value_counts().plot.pie()`, note: "Eleven categories, from math functions to joins, strings and IO." },
+      { title: "Median by category", code: `lanes.groupby("category")["ratio"].median().sort_values(ascending=False)`, note: "The median certified lane in every category is faster than pandas." },
+    ],
+  },
+];
+
 export interface Example {
   /** The label on the button. */
   label: string;

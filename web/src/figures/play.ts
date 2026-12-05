@@ -2,9 +2,9 @@
 // (engine/src/run.rs), with the type each call returns and the result as pandas would print it.
 import { call } from "../client/engine";
 import { playExamples, tables } from "../samples";
-import { parse, ParseError } from "./_parse";
+import { parse, ParseError, type Parsed, type Value } from "./_parse";
 import { tableHtml, type Out } from "./_table";
-import { h, highlight, latest, ms, status, takeHandoff } from "./lib";
+import { fitPlot, h, highlight, latest, ms, status, takeHandoff } from "./lib";
 
 interface Reply {
   /** The calls that ran; on an error, the last is the one that raised, with `to: null`. */
@@ -14,6 +14,20 @@ interface Reply {
 const names = Object.keys(tables);
 const methodLabel = (m: string) => (m === "__getitem__" ? "[ ]" : m === "__call__" ? "( )" : m);
 
+/** The tables a line names (the one it starts from, and any passed as an argument), and no others. */
+function used(p: Parsed): Record<string, string> {
+  const found = new Set([p.start]);
+  const visit = (v: Value) => {
+    if (Array.isArray(v)) v.forEach(visit);
+    else if (v && typeof v === "object") {
+      if (typeof v.$name === "string") found.add(v.$name);
+      else Object.values(v).forEach(visit);
+    }
+  };
+  for (const s of p.steps) [...s.a, ...Object.values(s.k)].forEach(visit);
+  return Object.fromEntries([...found].filter((t) => t in tables).map((t) => [t, tables[t as keyof typeof tables]]));
+}
+
 export default function play(el: HTMLElement) {
   // A line handed over from the API map ("Run an example") before this mounted.
   const first = takeHandoff() ?? playExamples[0]!.code;
@@ -22,7 +36,7 @@ export default function play(el: HTMLElement) {
   const shade = h("pre", { class: "ed-hl", "aria-hidden": "true" });
   const runBtn = h("button", { type: "button", class: "btn go sm run" }, "Run");
   const editor = h("div", { class: "editor" }, h("span", { class: "prompt" }, ">>>"), h("div", { class: "ed" }, shade, input), runBtn);
-  const help = h("p", { class: "help", id: "play-help" }, "Enter runs the line. The tables are named df and regions.");
+  const help = h("p", { class: "help", id: "play-help" }, "Enter runs the line. The tables are named penguins, lanes, df and regions.");
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Example lines" });
   for (const e of playExamples) chips.append(h("button", { type: "button", class: "chip", onclick: () => load(e.code) }, e.label));
 
@@ -31,14 +45,18 @@ export default function play(el: HTMLElement) {
   const out = h("div", { class: "play-out" });
   const line = h("p", { class: "status", role: "status" });
 
-  // The input tables, for reference.
+  // The input tables, for reference: the first rows of each, loaded when the reader opens the list.
   const data = h("details", { class: "data" }, h("summary", {}, "Show the input tables"));
-  void (async () => {
+  let shown = false;
+  data.addEventListener("toggle", async () => {
+    if (!data.open || shown) return;
+    shown = true;
     for (const name of names) {
-      const reply = await call<Out & { ok: boolean }>("core", { op: "run", tables, start: name, steps: [] }).catch(() => null);
-      if (reply?.ok) data.append(h("div", { class: "data-t" }, h("p", { class: "data-name" }, h("code", {}, name)), h("div", { html: tableHtml(reply.data, { caption: name, label: `Input table ${name}` }) })));
+      const t = tables[name as keyof typeof tables];
+      const reply = await call<Out & { ok: boolean }>("core", { op: "run", tables: { [name]: t }, start: name, steps: [] }).catch(() => null);
+      if (reply?.ok) data.append(h("div", { class: "data-t" }, h("p", { class: "data-name" }, h("code", {}, name)), h("div", { html: tableHtml(reply.data, { caption: name, label: `Input table ${name}`, maxRows: 8 }) })));
     }
-  })();
+  });
 
   el.append(editor, help, chips, h("div", { class: "play-res" }, trace, line, out), data);
 
@@ -98,7 +116,7 @@ export default function play(el: HTMLElement) {
     status(line, "Running…", "wait");
     el.classList.add("busy");
     try {
-      const reply = await call<Out & Reply & { ok: boolean; error?: string }>("core", { op: "run", tables, ...parsed });
+      const reply = await call<Out & Reply & { ok: boolean; error?: string }>("core", { op: "run", tables: used(parsed), ...parsed });
       trace.replaceChildren(
         h("li", { class: "t-start" }, h("code", {}, parsed.start), h("span", {}, "DataFrame")),
         ...(reply.data.trace ?? []).map((t) =>
@@ -107,6 +125,7 @@ export default function play(el: HTMLElement) {
       );
       if (reply.ok) {
         out.innerHTML = tableHtml(reply.data, { label: "Playground output" });
+        fitPlot(out.querySelector("svg"), "A plot drawn by FrankenPandas");
         status(line, `${parsed.steps.length} call${parsed.steps.length === 1 ? "" : "s"} in ${ms(reply.ms)}, in this tab.`, "ok");
       } else {
         const error = reply.error ?? "error";

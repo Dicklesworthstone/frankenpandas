@@ -45,7 +45,6 @@ const server = Bun.serve({
 const base = `http://localhost:${server.port}`;
 
 const bench = facts.bench as unknown as Bench & { certified_lanes: number };
-const wins = bench.lanes.filter((l) => l.ratio >= 1).length;
 const totalLines = crateLines.reduce((a, c) => a + c.lines, 0);
 const tones: Record<string, string> = { lime: "#b8f442", pink: "#ff5aa8", gold: "#ffd23f", sky: "#6cc8ff", violet: "#a993ff" };
 const grads: Record<string, string> = {
@@ -72,6 +71,10 @@ const click = (sel: string, wait: number) => async (page: Page) => {
   await page.locator(sel).first().click();
   await page.waitForTimeout(wait);
 };
+const waitFor = (sel: string) => async (page: Page) => {
+  await page.locator(sel).first().waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(1200);
+};
 const ART_W = 700;
 const cards: Card[] = [
   {
@@ -79,17 +82,17 @@ const cards: Card[] = [
     tone: "lime",
     kicker: `Open source · pandas ${facts.pandas} semantics`,
     title: `pandas, rebuilt in <em>safe Rust</em><i>.</i>`,
-    line: "Every public name in pandas' API, one tile each, lit where a test checks FrankenPandas against live pandas.",
-    facts: [`${n(coverage.live)} of ${n(coverage.total)} checked live`, `${fmtRatio(bench.overall_geomean)} faster`, "0 unsafe"],
+    line: "All 1,940 public names in pandas' API, one tile each, lit where a test checks FrankenPandas against live pandas.",
+    facts: [`${n(coverage.live + coverage.packet)} names verified`, `${fmtRatio(bench.overall_geomean)} faster`, "0 unsafe"],
     art: { selector: ".hero-map", vw: 1440 },
   },
   {
     id: "run",
     tone: "lime",
-    kicker: "01 · Playground",
+    kicker: "01 · Real data",
     title: chapters[0]!.title,
-    facts: ["runs in your browser", "Rust, compiled to WebAssembly"],
-    art: { selector: ".fig.play", vw: 900 },
+    facts: ["344 penguins, real data", "plots drawn by FrankenPandas"],
+    art: { selector: ".fig.lab", vw: 1100 },
   },
   {
     id: "align",
@@ -120,8 +123,8 @@ const cards: Card[] = [
     tone: "lime",
     kicker: "05 · Performance",
     title: chapters[4]!.title,
-    facts: [`${fmtRatio(bench.overall_geomean)} geometric mean`, `${bench.certified_lanes - wins} losses, all listed`],
-    art: { selector: ".fig.speed", vw: 1100 },
+    facts: [`${fmtRatio(bench.overall_geomean)} faster, geometric mean`, "1M rows in your browser"],
+    art: { selector: ".fig.scale", vw: 1000, prepare: waitFor(".fig.scale .status[data-kind='ok']") },
   },
   {
     id: "safety",
@@ -233,8 +236,10 @@ async function photograph(page: Page, c: Card, art: Extract<Art, { selector: str
   await page.waitForTimeout(2500);
   await page.waitForLoadState("networkidle");
   if (art.prepare) await art.prepare(page);
-  // Entrance animations finished, the pointer away from the figure.
+  // Entrance animations finished, the pointer away from the figure, and the sticky header out of
+  // the picture.
   await page.evaluate(() => document.querySelectorAll(".reveal").forEach((el) => el.classList.add("seen")));
+  await page.addStyleTag({ content: "header.top { visibility: hidden !important; }" });
   await page.mouse.move(0, 0);
   await target.scrollIntoViewIfNeeded();
   await page.waitForTimeout(700);

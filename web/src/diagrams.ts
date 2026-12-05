@@ -51,7 +51,7 @@ export function apiMap() {
   const labels = blocks
     .map((b) => {
       const name = surfaceLabel(b.surface);
-      return `<text class="m-name" x="${b.x}" y="${b.y - 6}">${escape(name)}</text><text class="m-count" x="${b.x + cols * pitch - 2}" y="${b.y - 6}">${b.live}/${b.n}</text>`;
+      return `<text class="m-name" x="${b.x}" y="${b.y - 6}">${escape(name)}</text><text class="m-count" x="${b.x + cols * pitch - 2}" y="${b.y - 6}">${b.n}</text>`;
     })
     .join("");
   const pct = ((coverage.live / coverage.total) * 100).toFixed(1);

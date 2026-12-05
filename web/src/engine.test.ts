@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { runCommand } from "./client/wasi";
 import { parse } from "./figures/_parse";
 import { selectPackets } from "./packets";
-import { alignPresets, playExamples, tables } from "./samples";
+import { alignPresets, labDatasets, lanes, penguins, playExamples, tables } from "./samples";
 
 const dist = resolve(import.meta.dir, "../engine/dist");
 const have = existsSync(join(dist, "fp-core.wasm")) && existsSync(join(dist, "fp-io.wasm"));
@@ -117,5 +117,70 @@ describe.skipIf(!have)("engine", () => {
       if (f.round_trip) expect(f.round_trip.changed).toEqual([]);
     }
     expect(String(reply.svg)).toStartWith("<svg");
+  });
+
+  // The data lab prints a sentence beside each answer; these check that each sentence is true.
+  test("every data lab analysis runs, and its note is true of the answer", async () => {
+    const run = async (name: string, csv: string, code: string) => {
+      const reply = await call("core", { op: "run", tables: { [name]: csv }, ...parse(code, [name]) });
+      if (!reply.ok) console.error(code, reply.error);
+      expect(reply.ok).toBe(true);
+      return reply;
+    };
+    for (const d of labDatasets) for (const r of d.recipes) await run(d.name, d.csv, r.code);
+    const text = (cell: { t: string } | null) => cell?.t;
+    const p = (code: string) => run("penguins", penguins, code);
+    const l = (code: string) => run("lanes", lanes, code);
+
+    const mass = await p(`penguins.groupby("species")["body_mass_g"].mean()`);
+    expect(mass.index).toEqual(["Adelie", "Chinstrap", "Gentoo"]);
+    const [adelie, , gentoo] = mass.values.map((v: { t: string }) => Number(v.t));
+    expect(Math.round(gentoo)).toBe(5076);
+    expect(Math.round((gentoo - adelie) / 100) / 10).toBe(1.4);
+
+    const where = await p(`penguins.pivot_table(values="body_mass_g", index="species", columns="island", aggfunc="count")`);
+    expect(where.columns).toEqual(["Biscoe", "Dream", "Torgersen"]);
+    expect(where.cells.map((row: { t: string }[]) => row.map(text))).toEqual([["44.0", "56.0", "51.0"], ["NaN", "68.0", "NaN"], ["123.0", "NaN", "NaN"]]);
+
+    const gaps = await p(`penguins.isna().sum()`);
+    expect(gaps.values.map(text)).toEqual(["0", "0", "2", "2", "2", "2", "11", "0"]);
+
+    const sex = await p(`penguins.pivot_table(values="body_mass_g", index="species", columns="sex", aggfunc="mean")`);
+    for (const [female, male] of sex.cells.map((row: { t: string }[]) => row.map((c) => Number(c.t)))) expect(male).toBeGreaterThan(female);
+    expect(Math.round(Number(sex.cells[2][1].t))).toBe(5485);
+
+    const corr = await p(`penguins[["flipper_length_mm", "body_mass_g"]].corr()`);
+    expect(Number(corr.cells[0][1].t)).toBeCloseTo(0.87, 2);
+
+    const heaviest = await p(`penguins.nlargest(5, "body_mass_g")`);
+    for (const row of heaviest.cells) expect([row[0].t, row[1].t, row[6].t]).toEqual(["Gentoo", "Biscoe", "male"]);
+    expect(heaviest.cells[0][5].t).toBe("6300.0");
+
+    expect((await p(`penguins.query("species == 'Gentoo' and body_mass_g > 5500")`)).cells).toHaveLength(28);
+
+    const medians = await l(`lanes.groupby("category")["ratio"].median().sort_values(ascending=False)`);
+    expect(medians.index.slice(0, 2)).toEqual(["strings", "joins"]);
+    expect(Math.round(Number(medians.values[0].t))).toBe(10);
+    expect(Number(medians.values[1].t)).toBeCloseTo(8.6, 1);
+    for (const v of medians.values) expect(Number(v.t)).toBeGreaterThan(1);
+    expect(medians.values).toHaveLength(11);
+
+    const top = await l(`lanes.nlargest(1, "ratio")[["workload", "ratio"]]`);
+    expect(Math.round(Number(top.cells[0][1].t))).toBe(533);
+    expect((await l(`lanes.query("threads == 1 and ratio > 10")`)).cells).toHaveLength(20);
+  });
+
+  test("the million-row figure builds its frame and times every operation", async () => {
+    const reply = await call("core", { op: "scale", rows: 100_000 });
+    expect(reply.ok).toBe(true);
+    expect(reply.rows).toBe(100_000);
+    expect(reply.steps).toHaveLength(7);
+    for (const s of reply.steps) expect(s.ms).toBeGreaterThanOrEqual(0);
+    expect(reply.by_region.cells).toHaveLength(8);
+    expect(reply.by_region.columns).toEqual(["units", "price"]);
+    // About one price in a hundred is missing.
+    const missing = Number(reply.missing_prices.value.t);
+    expect(missing).toBeGreaterThan(500);
+    expect(missing).toBeLessThan(1500);
   });
 });

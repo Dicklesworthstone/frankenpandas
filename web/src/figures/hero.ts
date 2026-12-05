@@ -8,7 +8,7 @@ declare const FP_API: string;
 declare const FP_API_DATE: string;
 declare const FP_PANDAS: string;
 
-type Member = [name: string, status: "l" | "p" | "n", tests: number, first: number];
+type Member = [name: string, status: "l" | "p" | "a" | "n", tests: number, first: number];
 interface Api {
   map: { pitch: number; tile: number; cols: number };
   tests: string[];
@@ -27,7 +27,7 @@ interface Entry {
 
 const repo = "https://github.com/Dicklesworthstone/frankenpandas/blob/main/";
 const prefix = (s: string) => (s === "pandas_top_level" ? "pd" : s);
-const said = { l: "checked against live pandas", p: "covered by conformance packets only", n: "no test tied to it yet" } as const;
+const said = { l: "checked against live pandas", p: "checked by conformance packets", a: "in FrankenPandas' API", n: "not in the API yet" } as const;
 
 export default async function hero(el: HTMLElement) {
   const data: Api = await fetch(FP_API).then((r) => {
@@ -125,7 +125,7 @@ export default async function hero(el: HTMLElement) {
   function detail(e: Entry) {
     const test = e.first >= 0 ? data.tests[e.first]! : "";
     const [file, fn] = test.includes("::") ? test.split("::") : ["", test];
-    const count = e.status === "n" ? "" : e.status === "l" ? `${e.tests} test${e.tests === 1 ? "" : "s"}` : `${e.tests} packet${e.tests === 1 ? "" : "s"}`;
+    const count = e.status === "l" ? `${e.tests} test${e.tests === 1 ? "" : "s"}` : e.status === "p" ? `${e.tests} packet${e.tests === 1 ? "" : "s"}` : "";
     const example = playExamples.find((x) => new RegExp(`\\.${e.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\(`).test(x.code) || x.code.includes(`.${e.name}.`));
     return h(
       "div",
@@ -138,7 +138,7 @@ export default async function hero(el: HTMLElement) {
             `${count}${e.tests > 1 ? ", the first:" : ":"} `,
             file ? h("a", { href: repo + file }, h("code", {}, fn!)) : h("code", {}, fn!),
           )
-        : h("p", { class: "pd-test" }, "The ledger ties no test to this name yet; it may still be checked under another name."),
+        : h("p", { class: "pd-test" }, e.status === "a" ? "Part of FrankenPandas' API, with the same name as in pandas." : "Not in FrankenPandas' API yet."),
       example ? h("a", { class: "pd-run", href: "#run", onclick: () => handToPlayground(example.code) }, `Run “${example.label}” in the playground ↓`) : "",
     );
   }

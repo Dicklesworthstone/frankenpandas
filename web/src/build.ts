@@ -65,6 +65,12 @@ const figureNames = readdirSync(figureDir)
   .map((f) => f.slice(0, -3))
   .sort();
 const figuresModule = `export const figures = {\n${figureNames.map((n) => `  ${JSON.stringify(n)}: () => import(${JSON.stringify(join(figureDir, `${n}.ts`))}),`).join("\n")}\n};\n`;
+// The worker that runs long engine requests off the main thread: built first, so the page's
+// bundle can be told its address.
+const workerBuild = await Bun.build({ entrypoints: [join(root, "src/client/worker.ts")], target: "browser", format: "esm", minify: true, naming: "[name]-[hash].[ext]" });
+if (!workerBuild.success) throw new AggregateError(workerBuild.logs, "The worker did not bundle");
+const workerUrl = `/assets/${workerBuild.outputs[0]!.path.replace(/^\.?\//, "")}`;
+emit(workerUrl, new Uint8Array(await workerBuild.outputs[0]!.arrayBuffer()));
 const bundle = await Bun.build({
   plugins: [
     {
@@ -85,6 +91,7 @@ const bundle = await Bun.build({
     FP_ENGINES: JSON.stringify(engines),
     FP_PACKETS: JSON.stringify(packetsUrl),
     FP_API: JSON.stringify(apiUrl),
+    FP_WORKER: JSON.stringify(workerUrl),
     FP_API_DATE: JSON.stringify(coverage.date),
     FP_PANDAS: JSON.stringify(facts.pandas),
   },

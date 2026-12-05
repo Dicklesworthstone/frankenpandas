@@ -36,6 +36,26 @@ export function ms(x: number) {
   return x < 9.95 ? `${x.toFixed(1)} ms` : `${Math.round(x)} ms`;
 }
 
+/**
+ * FrankenPandas' plot SVGs keep tick labels inside a fixed left margin, which a long number can
+ * overrun. This widens the drawing's view to the left so every label shows, and lets it scale.
+ */
+let plots = 0;
+export function fitPlot(svg: SVGSVGElement | null, label: string) {
+  if (!svg) return;
+  const [, , w, hgt] = (svg.getAttribute("viewBox") ?? "0 0 640 400").split(/\s+/).map(Number);
+  svg.setAttribute("viewBox", `-46 0 ${w! + 46} ${hgt}`);
+  svg.removeAttribute("width");
+  svg.removeAttribute("height");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  // The first series' bars, filled with the page's lime-to-sky gradient (each plot its own, so
+  // two plots on one page never share an id).
+  const id = `fp-grad-${++plots}`;
+  svg.insertAdjacentHTML("afterbegin", `<defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c6f75a"/><stop offset="1" stop-color="#6cc8ff"/></linearGradient></defs>`);
+  for (const r of svg.querySelectorAll('rect[fill="#4e79a7"][width]:not([width="10"])')) r.setAttribute("fill", `url(#${id})`);
+}
+
 // A line the API map hands to the playground. Kept until the playground takes it, since the
 // playground mounts only when it nears the viewport.
 let handoff: string | null = null;

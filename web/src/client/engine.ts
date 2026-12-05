@@ -50,4 +50,39 @@ export async function call<T = Record<string, unknown>>(name: Engine, request: R
   return { ok: data.ok, error: data.error, ms: run.ms, data };
 }
 
+/**
+ * Like `call`, but in a Web Worker, so a request that runs for seconds leaves the page responsive.
+ * One worker serves every such request, one at a time.
+ */
+declare const FP_WORKER: string;
+let worker: Worker | null = null;
+let nextId = 0;
+const waiting = new Map<number, { resolve: (r: { run?: Awaited<ReturnType<typeof runCommand>>; error?: string }) => void }>();
+export async function callInWorker<T = Record<string, unknown>>(name: Engine, request: Record<string, unknown>): Promise<Reply<T>> {
+  const module = await load(name);
+  if (!worker) {
+    worker = new Worker(FP_WORKER, { type: "module" });
+    worker.addEventListener("message", (e: MessageEvent<{ id: number; run?: Awaited<ReturnType<typeof runCommand>>; error?: string }>) => {
+      waiting.get(e.data.id)?.resolve(e.data);
+      waiting.delete(e.data.id);
+    });
+    // A worker that cannot start (or dies) answers everything waiting with its error.
+    worker.addEventListener("error", (e) => {
+      for (const w of waiting.values()) w.resolve({ error: e.message || "the engine's worker could not start" });
+      waiting.clear();
+      worker = null;
+    });
+  }
+  const id = nextId++;
+  const answer = await new Promise<{ run?: Awaited<ReturnType<typeof runCommand>>; error?: string }>((resolve) => {
+    waiting.set(id, { resolve });
+    worker!.postMessage({ id, module, stdin: JSON.stringify(request) });
+  });
+  const run = answer.run;
+  if (!run) throw Error(answer.error ?? "the engine's worker failed");
+  if (run.code !== 0 || !run.stdout.trim()) throw Error(run.stderr.trim() || `the engine exited with code ${run.code}`);
+  const data = JSON.parse(run.stdout) as T & { ok: boolean; error?: string };
+  return { ok: data.ok, error: data.error, ms: run.ms, data };
+}
+
 export const kb = (bytes: number) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.round(bytes / 1e3)} KB`);

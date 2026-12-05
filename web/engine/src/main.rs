@@ -47,6 +47,7 @@ fn handle(request: &Value) -> Value {
         #[cfg(feature = "io")]
         "io" => figures::io(request).map_err(error),
         "decide" => figures::decide(request).map_err(error),
+        "scale" => figures::scale(request).map_err(error),
         "replay" => replay::replay(request).map_err(error),
         _ => Err(error(format!("unknown op `{op}`"))),
     };

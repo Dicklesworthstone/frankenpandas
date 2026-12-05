@@ -417,6 +417,158 @@ pub fn io(request: &Value) -> Result<Value, String> {
     Ok(json!({ "frame": table::frame(&df), "formats": rows, "svg": svg }))
 }
 
+/// A frame of `rows` orders built inside the engine, and the time each operation on it takes:
+/// what FrankenPandas does with a million rows in one browser tab. The data is deterministic
+/// (a xorshift sequence from a fixed seed) so every visitor gets the same answers; about one price
+/// in a hundred is missing, so the null handling runs at full size too.
+pub fn scale(request: &Value) -> Result<Value, String> {
+    const REGIONS: [&str; 8] = [
+        "north", "south", "east", "west", "central", "coast", "hills", "plains",
+    ];
+    let rows = request
+        .get("rows")
+        .and_then(Value::as_u64)
+        .map_or(1_000_000, |n| n.clamp(1_000, 2_000_000));
+    let rows = usize::try_from(rows).map_err(fail)?;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+
+    let started = Instant::now();
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut bytes = Vec::with_capacity(rows * 6);
+    let mut offsets = Vec::with_capacity(rows + 1);
+    offsets.push(0);
+    let (mut store, mut units, mut price) = (
+        Vec::with_capacity(rows),
+        Vec::with_capacity(rows),
+        Vec::with_capacity(rows),
+    );
+    for _ in 0..rows {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let r = seed;
+        bytes.extend_from_slice(REGIONS[(r % 8) as usize].as_bytes());
+        offsets.push(bytes.len());
+        store.push(i64::try_from((r >> 8) % 1000).unwrap_or(0));
+        units.push(1 + i64::try_from((r >> 20) % 100).unwrap_or(0));
+        price.push(if (r >> 40).is_multiple_of(100) {
+            f64::NAN
+        } else {
+            0.5 + ((r >> 44) % 4950) as f64 / 100.0
+        });
+    }
+    let mut columns = std::collections::BTreeMap::new();
+    columns.insert(
+        "region".to_owned(),
+        Column::from_utf8_contiguous(bytes, offsets),
+    );
+    columns.insert("store".to_owned(), Column::from_i64_values_owned(store));
+    columns.insert("units".to_owned(), Column::from_i64_values_owned(units));
+    columns.insert("price".to_owned(), Column::from_f64_values_owned(price));
+    let rows_i64 = i64::try_from(rows).map_err(fail)?;
+    let df = DataFrame::new_with_column_order(
+        Index::from_range(0, rows_i64, 1),
+        columns,
+        vec![
+            "region".to_owned(),
+            "store".to_owned(),
+            "units".to_owned(),
+            "price".to_owned(),
+        ],
+    )
+    .map_err(fail)?;
+    let build_ms = ms(started);
+
+    let mut steps = Vec::new();
+    let mut step = |code: &str,
+                    what: &str,
+                    f: &mut dyn FnMut() -> Result<usize, String>|
+     -> Result<(), String> {
+        let t = Instant::now();
+        let out = f()?;
+        steps.push(json!({ "code": code, "what": what, "ms": ms(t), "rows": out }));
+        Ok(())
+    };
+    let mut by_region = None;
+    step(
+        r#"df.groupby("region")[["units", "price"]].sum()"#,
+        "8 groups, string keys",
+        &mut || {
+            let sold = df
+                .select_columns(&["region", "units", "price"])
+                .map_err(fail)?;
+            let g = sold
+                .groupby(&["region"])
+                .map_err(fail)?
+                .sum()
+                .map_err(fail)?;
+            let n = g.len();
+            by_region = Some(g);
+            Ok(n)
+        },
+    )?;
+    step(
+        r#"df.groupby("store")["price"].mean()"#,
+        "1,000 groups, integer keys",
+        &mut || {
+            let prices = df.select_columns(&["store", "price"]).map_err(fail)?;
+            Ok(prices
+                .groupby(&["store"])
+                .map_err(fail)?
+                .mean()
+                .map_err(fail)?
+                .len())
+        },
+    )?;
+    step(
+        r#"df.sort_values("price")"#,
+        "every row, missing prices last",
+        &mut || Ok(df.sort_values("price", true).map_err(fail)?.len()),
+    )?;
+    step(
+        r#"df.query("units > 50 and price < 10")"#,
+        "parsed by fp-expr",
+        &mut || Ok(df.query("units > 50 and price < 10").map_err(fail)?.len()),
+    )?;
+    let regions = read_csv_str("region,manager\nnorth,Ana\nsouth,Ben\neast,Chi\nwest,Dee\ncentral,Eve\ncoast,Fay\nhills,Gus\nplains,Hal").map_err(fail)?;
+    step(
+        r#"df.merge(managers, on="region")"#,
+        "a lookup table joined to every row",
+        &mut || {
+            Ok(
+                frankenpandas::merge_dataframes_on(&df, &regions, &["region"], JoinType::Inner)
+                    .map_err(fail)?
+                    .index
+                    .len(),
+            )
+        },
+    )?;
+    let price = df.column("price").ok_or("no price column")?.clone();
+    let price = Series::new("price", df.series_index(), price).map_err(fail)?;
+    let mut missing = Value::Null;
+    step(
+        r#"df["price"].isna().sum()"#,
+        "missing values, counted from the bitmap",
+        &mut || {
+            missing = table::scalar(&price.isna().map_err(fail)?.sum().map_err(fail)?);
+            Ok(1)
+        },
+    )?;
+    step(
+        r#"df.describe()"#,
+        "count, mean, std and quartiles of every column",
+        &mut || Ok(df.describe().map_err(fail)?.len()),
+    )?;
+
+    Ok(json!({
+        "rows": rows,
+        "build_ms": build_ms,
+        "steps": steps,
+        "missing_prices": missing,
+        "by_region": by_region.as_ref().map(table::frame),
+    }))
+}
+
 /// One admission decision, and the evidence record it leaves.
 pub fn decide(request: &Value) -> Result<Value, String> {
     let policy = policy_from(request);
