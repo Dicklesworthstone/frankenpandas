@@ -37,7 +37,7 @@ export const surfaceLabel = (s: string) => (s === "pandas_top_level" ? "pd.*" : 
 export function apiMap() {
   const { pitch, tile, cols } = MAP;
   const { blocks, width, height } = mapLayout();
-  const paths: Record<Status, string[]> = { live: [], packet: [], none: [] };
+  const paths: Record<Status, string[]> = { live: [], packet: [], api: [], none: [] };
   coverage.surfaces.forEach((s, i) => {
     const b = blocks[i]!;
     s.members.forEach((m, j) => {
@@ -55,7 +55,8 @@ export function apiMap() {
     })
     .join("");
   const pct = ((coverage.live / coverage.total) * 100).toFixed(1);
-  return `<svg class="api-map" viewBox="-2 -2 ${width + 4} ${height + 4}" role="img" aria-label="A map of the ${coverage.total.toLocaleString("en-US")} public members of pandas ${coverage.pandas}, one tile each, grouped by surface. ${coverage.live.toLocaleString("en-US")} (${pct}%) are checked against live pandas by a differential test, ${coverage.packet} by conformance packets only, and ${coverage.none} have no test tied to them yet."><defs><linearGradient id="m-live" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${width}" y2="${height}"><stop offset="0" stop-color="#c6f75a"/><stop offset="0.55" stop-color="#7fe0a0"/><stop offset="1" stop-color="#6cc8ff"/></linearGradient></defs><g class="m-labels" aria-hidden="true">${labels}</g><g class="m-tiles" aria-hidden="true"><path class="t-live" d="${paths.live.join("")}"/><path class="t-packet" d="${paths.packet.join("")}"/><path class="t-none" d="${paths.none.join("")}"/></g><g class="m-hi" data-hi></g></svg>`;
+  const rest = [coverage.api ? `${coverage.api} more are part of FrankenPandas' API` : "", coverage.none ? `${coverage.none} are not yet` : ""].filter(Boolean).join(", and ");
+  return `<svg class="api-map" viewBox="-2 -2 ${width + 4} ${height + 4}" role="img" aria-label="A map of the ${coverage.total.toLocaleString("en-US")} public members of pandas ${coverage.pandas}, one tile each, grouped by surface. ${coverage.live.toLocaleString("en-US")} (${pct}%) are checked against live pandas by a differential test and ${coverage.packet} by conformance packets${rest ? `; ${rest}` : ""}."><defs><linearGradient id="m-live" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${width}" y2="${height}"><stop offset="0" stop-color="#c6f75a"/><stop offset="0.55" stop-color="#7fe0a0"/><stop offset="1" stop-color="#6cc8ff"/></linearGradient></defs><g class="m-labels" aria-hidden="true">${labels}</g><g class="m-tiles" aria-hidden="true"><path class="t-live" d="${paths.live.join("")}"/><path class="t-packet" d="${paths.packet.join("")}"/><path class="t-api" d="${paths.api.join("")}"/><path class="t-none" d="${paths.none.join("")}"/></g><g class="m-hi" data-hi></g></svg>`;
 }
 
 /** What the browser needs to name a tile: the layout and, per member, its status and tests. */
@@ -91,7 +92,7 @@ const crateRole: Record<string, [string, string]> = {
   "fp-conformance": ["Packets, the live pandas oracle, differential tests", "proof"],
   "fp-columnar": ["Typed columns, validity bitmaps, vector kernels", "store"],
   "fp-index": ["Index, MultiIndex, five typed indexes, alignment plans", "core"],
-  "fp-io": ["CSV, JSON, Parquet, Excel, SQL and ten more", "edge"],
+  "fp-io": ["CSV, JSON, Parquet, Excel, SQL and the rest", "edge"],
   "fp-join": ["merge, join, concat, merge_asof", "core"],
   "fp-types": ["Scalars, dtypes, Timestamp, Period, null kinds", "store"],
   "fp-expr": ["The parser behind eval() and query()", "core"],
@@ -168,9 +169,10 @@ export function crateMap(W = 1200, H = 560) {
         : mid
           ? `<text class="c-name sm" x="${c.x + 12}" y="${c.y + 24}">${c.name}</text><text class="c-lines sm" x="${c.x + 12}" y="${c.y + 44}">${k}</text>`
           : (() => {
-              // A small cell gets the name without its fp- prefix, cut to what fits (about 7.6
-              // units a character at this size); the tooltip carries the rest.
-              const short = c.name.replace(/^fp-/, "");
+              // A small cell gets a short name (the crate's without its fp- prefix, or its role
+              // where two crates would cut to the same letters), cut to what fits (about 7.6
+              // units a character at this size); the tooltip carries the full name.
+              const short = ({ frankenpandas: "facade", "fp-frankentui": "tui", "fp-dot-kernel": "dot" } as Record<string, string>)[c.name] ?? c.name.replace(/^fp-/, "");
               const fit = Math.floor((w - 12) / 7.6);
               const name = short.length <= fit ? short : fit >= 4 ? `${short.slice(0, fit - 1)}…` : "";
               return name ? `<text class="c-name xs" x="${c.x + 7}" y="${c.y + 18}">${name}</text>` : "";
@@ -207,8 +209,32 @@ export function funnel(b: { rows: number; total_lanes: number; certified_lanes: 
         `<li style="--w:${Math.max(0.08, s.n / max).toFixed(3)}" data-i="${i}"><b>${s.n.toLocaleString("en-US")}</b><span>${s.label}</span><small>${s.note}</small></li>`,
     )
     .join("");
-  const split = `<li class="split" style="--w:${(b.certified_lanes / max).toFixed(3)}"><div class="won" style="flex:${b.wins}"><b>${b.wins}</b><span>faster</span></div><div class="lost" style="flex:${Math.max(b.losses, 6)}"><b>${b.losses}</b><span>slower</span></div></li>`;
-  return `<ol class="funnel" aria-label="From timing rows to certified results">${bars}${split}</ol>`;
+  const won = `<li class="won-row" style="--w:${(b.wins / max).toFixed(3)}"><b>${b.wins}</b><span>faster than pandas</span><small>of ${b.certified_lanes} certified lanes</small></li>`;
+  return `<ol class="funnel" aria-label="From timing rows to certified results">${bars}${won}</ol>`;
+}
+
+/* ---------- The spread of the certified ratios ---------- */
+// One log axis from the slowest certified lane to the fastest, with the middle half of the lanes
+// shaded and the median marked: where most of the results sit, against the two extremes.
+export function spread(ratios: number[]) {
+  const r = [...ratios].sort((a, b) => a - b);
+  const q = (p: number) => {
+    const i = (r.length - 1) * p;
+    const lo = Math.floor(i);
+    return r[lo]! + (r[Math.ceil(i)]! - r[lo]!) * (i - lo);
+  };
+  const [min, q1, med, q3, max] = [r[0]!, q(0.25), q(0.5), q(0.75), r[r.length - 1]!];
+  const lo = Math.log10(min);
+  const span = Math.log10(max) - lo;
+  const at = (x: number) => (((Math.log10(x) - lo) / span) * 100).toFixed(2);
+  const f = (x: number) => (x >= 100 ? `${Math.round(x)}×` : x >= 10 ? `${x.toFixed(1)}×` : x >= 1 ? `${x.toFixed(2)}×` : `${x.toFixed(3)}×`);
+  const ticks = [0.01, 0.1, 1, 10, 100].filter((t) => t > min && t < max);
+  return {
+    q1: f(q1),
+    med: f(med),
+    q3: f(q3),
+    html: `<div class="spread" role="img" aria-label="Certified ratios run from ${f(min)} to ${f(max)}; the middle half of the lanes lies between ${f(q1)} and ${f(q3)}, with the median at ${f(med)}."><div class="sp-axis" aria-hidden="true">${ticks.map((t) => `<i class="sp-tick${t === 1 ? " one" : ""}" style="left:${at(t)}%"><span>${t}×</span></i>`).join("")}<b class="sp-iqr" style="left:${at(q1)}%;right:${(100 - +at(q3)).toFixed(2)}%"></b><b class="sp-med" style="left:${at(med)}%"></b><b class="sp-end lo" style="left:0"></b><b class="sp-end hi" style="left:100%"></b></div><div class="sp-labels" aria-hidden="true"><span class="lo"><b>${f(min)}</b>slowest</span><span class="mid" style="left:${at(med)}%"><b>${f(q1)} – ${f(q3)}</b>middle half · median ${f(med)}</span><span class="hi"><b>${f(max)}</b>fastest</span></div></div>`,
+  };
 }
 
 /* ---------- The order the harness runs in ---------- */

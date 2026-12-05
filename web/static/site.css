@@ -293,6 +293,7 @@ code.h { font-size: 0.82em; padding: 0.02em 0.22em; border-radius: 10px; letter-
 
 @media (max-width: 1260px) {
   .chapters { display: none; }
+  .chapters + .tools { margin-left: auto; }
   .menu { display: block; }
 }
 @media (max-width: 560px) {

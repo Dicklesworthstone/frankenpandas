@@ -76,6 +76,7 @@ function pin(hash: string) {
 // aim again. So once the scrolling has stopped, a target that is not where its scroll margin puts
 // it is aimed at once more.
 let lastY = -1;
+let lastOff = 0;
 function settle() {
   if (pinned && performance.now() > pinned.until) pinned = null;
   if (!pinned) {
@@ -84,18 +85,25 @@ function settle() {
     lastY = -1;
     return;
   }
-  if (scrollY !== lastY) {
-    lastY = scrollY;
-    return;
-  }
   const root = document.documentElement;
   const want = parseFloat(getComputedStyle(root).scrollPaddingTop) + parseFloat(getComputedStyle(pinned.el).scrollMarginTop) || 0;
   const top = pinned.el.getBoundingClientRect().top;
+  const off = Math.abs(top - want);
+  if (scrollY !== lastY) {
+    // Dragging the scrollbar fires no pointer event; a scroll that carries the page well away from
+    // the target (further than figures mounting could move it) is the reader taking over.
+    const away = lastY >= 0 && off - lastOff > 1.5 * innerHeight;
+    lastY = scrollY;
+    lastOff = off;
+    if (away) pinned = null;
+    return;
+  }
+  lastOff = off;
   // A target the page cannot scroll any further toward (near its top or its end) stays put.
   const blocked = top > want ? innerHeight + scrollY >= root.scrollHeight - 1 : scrollY <= 0;
   // By the distance measured, not with scrollIntoView: once its smooth scroll has been cut short,
   // WebKit can ignore further scrollIntoView calls on the same element.
-  if (Math.abs(top - want) > 2 && !blocked) scrollTo({ top: scrollY + top - want, behavior: "instant" });
+  if (off > 2 && !blocked) scrollTo({ top: scrollY + top - want, behavior: "instant" });
 }
 // The reader taking over ends the pin. A link's own pointerdown or keydown comes before its
 // click, so the click below pins again.

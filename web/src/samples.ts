@@ -1,6 +1,7 @@
-// The tables and example lines the figures start from. Shared by the build (which runs the hero's
-// first example through the engine so the page has a real answer before any script loads) and by
-// the figures in the browser.
+// The tables and example lines the figures start from, shared by the build, the tests and the
+// figures in the browser.
+import bench from "./data/bench.json";
+import penguinsCsv from "./data/penguins.csv" with { type: "text" };
 
 /** Twelve orders over four days; order 4 has no unit count, which read_csv turns into NaN. */
 export const orders = `day,region,product,units,price
@@ -23,7 +24,20 @@ south,Ben,70
 east,Chi,80
 west,Dee,50`;
 
-export const tables = { df: orders, regions };
+/**
+ * Palmer Penguins: 344 penguins measured at Palmer Station, Antarctica, 2007 to 2009. Real data
+ * with real gaps (two birds have no measurements, eleven no recorded sex). CC0, from Horst, Hill and
+ * Gorman's palmerpenguins package (https://allisonhorst.github.io/palmerpenguins/).
+ */
+export const penguins = penguinsCsv.trim();
+
+/** FrankenPandas' own certified benchmark lanes against pandas, from src/data/bench.json. */
+export const lanes = [
+  "workload,category,size,dtype,ratio,fp_us,pandas_us,threads",
+  ...bench.lanes.map((l) => [l.workload, l.category, l.size, l.dtype, l.ratio, l.fp_us, l.pd_us, l.fp_threads].join(",")),
+].join("\n");
+
+export const tables = { df: orders, regions, penguins, lanes };
 
 export interface Example {
   /** The label on the button. */

@@ -40,6 +40,7 @@
 .map-legend b { font: 650 12.5px/1 var(--mono); color: var(--text); }
 .lg-live::before { background: linear-gradient(135deg, #c6f75a, #6cc8ff); }
 .lg-packet::before { background: var(--gold); }
+.lg-api::before { background: #5b5f86; }
 .lg-none::before { border: 1.3px solid rgba(255, 90, 168, 0.75); }
 .map-stage { position: relative; }
 .api-map { display: block; width: 100%; height: auto; overflow: visible; }
@@ -47,6 +48,7 @@
 .api-map .m-count { font: 500 9.5px var(--mono); fill: var(--dim); text-anchor: end; }
 .api-map .t-live { fill: url(#m-live); stroke: url(#m-live); stroke-width: 1.5; stroke-linejoin: round; }
 .api-map .t-packet { fill: var(--gold); stroke: var(--gold); stroke-width: 1.5; stroke-linejoin: round; }
+.api-map .t-api { fill: #5b5f86; stroke: #5b5f86; stroke-width: 1.5; stroke-linejoin: round; }
 .api-map .t-none { fill: none; stroke: rgba(255, 90, 168, 0.6); stroke-width: 1.2; }
 .api-map .m-tiles { transition: opacity 0.4s var(--ease); animation: sweep 1.8s var(--ease) 0.15s both; }
 @keyframes sweep { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 -2% 0 0); } }
@@ -55,6 +57,7 @@
 .api-map .hit { fill: #fff; stroke: none; }
 .api-map .hit.s-l { fill: #c6f75a; }
 .api-map .hit.s-p { fill: var(--gold); }
+.api-map .hit.s-a { fill: #8a8fc4; }
 .api-map .hit.s-n { fill: none; stroke: var(--pink); stroke-width: 1.4; }
 .api-map .pick { fill: none; stroke: #fff; stroke-width: 2.2; filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.8)); }
 .api-map .hover { fill: none; stroke: #fff; stroke-width: 1.5; }
@@ -78,6 +81,7 @@
 .st::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; vertical-align: 0; }
 .st.s-l::before { background: var(--lime); }
 .st.s-p::before { background: var(--gold); }
+.st.s-a::before { background: #8a8fc4; }
 .st.s-n::before { border: 1.3px solid var(--pink); }
 @media (max-width: 640px) {
   .api-map .m-labels { display: none; }
@@ -129,6 +133,7 @@
 .hit-b i { width: 8px; height: 8px; border-radius: 2px; }
 .hit-b.s-l i { background: var(--lime); }
 .hit-b.s-p i { background: var(--gold); }
+.hit-b.s-a i { background: #8a8fc4; }
 .hit-b.s-n i { border: 1.3px solid var(--pink); }
 .cover { display: grid; align-content: center; justify-items: end; gap: 6px; min-width: 190px; padding-left: 28px; border-left: 1px solid var(--line); }
 .cover b { font-size: clamp(2.2rem, 3.4vw, 3rem); font-weight: 800; letter-spacing: -0.05em; line-height: 1; background: linear-gradient(100deg, #d9f77c, var(--lime) 40%, var(--sky)); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -604,13 +609,10 @@ table.kleene td.decided { color: #0a0b14; background: var(--lime); border-color:
 .funnel span { font-weight: 650; color: var(--text); }
 .funnel small { flex-basis: 100%; color: var(--muted); font-size: 13px; }
 @media (min-width: 640px) { .funnel small { flex-basis: auto; margin-left: auto; } }
-.funnel .split { display: flex; flex-wrap: nowrap; gap: 6px; padding: 0; min-height: 58px; width: max(calc(var(--w) * 100%), 300px); max-width: 100%; }
-.funnel .split::before { display: none; }
-.funnel .split > div { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px; border-radius: 11px; min-width: max-content; }
-.funnel .won { background: var(--lime); color: #0a0b14; }
-.funnel .won span { color: #0a0b14; }
-.funnel .lost { background: rgba(255, 90, 168, 0.16); box-shadow: 0 0 0 1px rgba(255, 90, 168, 0.5) inset; color: var(--pink); }
-.funnel .lost span { color: var(--pink); }
+/* The last step: the lanes faster than pandas, lit. */
+.funnel .won-row::before { background: linear-gradient(90deg, var(--lime), #d9f77c); box-shadow: 0 0 24px -4px rgba(184, 244, 66, 0.6); min-width: 290px; }
+.funnel .won-row b, .funnel .won-row span { color: #0a0b14; }
+.funnel .won-row small { color: var(--lime); }
 .method-side { display: grid; align-content: center; gap: 14px; padding: 20px; border-radius: 18px; border: 1px solid var(--line); background: var(--panel); }
 .method-side .muted { margin: 0; font-size: 14.5px; }
 .abba { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
@@ -674,6 +676,24 @@ table.kleene td.decided { color: #0a0b14; background: var(--lime); border-color:
 .lane-detail dt { font: 600 10.5px/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); }
 .lane-detail dd { margin: 2px 0 0; font: 550 14px/1.4 var(--mono); color: var(--text); }
 .ld-note { margin: 12px 0 0; color: var(--gold); font-size: 14px; }
+/* The spread of the certified ratios, on a log axis. */
+.spread { margin: 8px 0 18px; }
+.sp-axis { position: relative; height: 34px; margin: 26px 10px 0; border-bottom: 1px solid var(--line-2); }
+.sp-tick { position: absolute; bottom: -1px; width: 1px; height: 10px; background: var(--line-3); }
+.sp-tick.one { height: 34px; background: rgba(239, 238, 248, 0.45); }
+.sp-tick span { position: absolute; top: -20px; left: 50%; transform: translateX(-50%); font: 500 11px/1 var(--mono); font-style: normal; color: var(--dim); white-space: nowrap; }
+.sp-iqr { position: absolute; bottom: 6px; height: 16px; border-radius: 5px; background: linear-gradient(90deg, rgba(184, 244, 66, 0.45), rgba(108, 200, 255, 0.45)); box-shadow: 0 0 0 1px rgba(184, 244, 66, 0.5) inset; }
+.sp-med { position: absolute; bottom: 2px; width: 3px; height: 24px; margin-left: -1.5px; border-radius: 2px; background: var(--gold); box-shadow: 0 0 10px var(--gold); }
+.sp-end { position: absolute; bottom: 10px; width: 9px; height: 9px; margin-left: -4.5px; border-radius: 50%; }
+.sp-end.lo { background: var(--pink); }
+.sp-end.hi { background: var(--lime); }
+.sp-labels { position: relative; display: flex; justify-content: space-between; gap: 10px; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+.sp-labels span { display: grid; gap: 1px; }
+.sp-labels b { font: 650 13.5px/1.3 var(--mono); color: var(--text); }
+.sp-labels .hi { text-align: right; }
+.sp-labels .mid { position: absolute; top: 0; transform: translateX(-50%); text-align: center; white-space: nowrap; }
+.sp-labels .mid b { color: var(--lime); }
+@media (max-width: 520px) { .sp-labels .mid { position: static; transform: none; order: 3; flex-basis: 100%; text-align: left; } .sp-labels { flex-wrap: wrap; } }
 table.losses td, table.losses th { padding: 6px 10px; }
 table.losses td.n { color: var(--pink); }
 .flag { padding: 2px 7px; border-radius: 6px; font-size: 11px; color: var(--gold); border: 1px dashed rgba(255, 210, 63, 0.5); }

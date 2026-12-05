@@ -29,7 +29,7 @@ export interface Shell {
 }
 
 export const tagline =
-  "FrankenPandas reimplements the pandas API in safe Rust: DataFrame, Series, indexes, groupby, merge, windows and a dozen file formats, each behavior checked against pandas 2.2.3 running live, and faster than pandas on 136 of 146 certified benchmark lanes. Use it as a Rust crate or from Python.";
+  "FrankenPandas reimplements the pandas API in safe Rust: DataFrame, Series, indexes, groupby, merge, windows and more than a dozen file formats, checked against pandas 2.2.3 running live, and faster than pandas on 136 of 146 certified benchmark lanes. Use it as a Rust crate or from Python.";
 
 export function shell(o: Shell) {
   const description = o.description ?? tagline;
