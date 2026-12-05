@@ -239,7 +239,9 @@ async function photograph(page: Page, c: Card, art: Extract<Art, { selector: str
   // Entrance animations finished, the pointer away from the figure, and the sticky header out of
   // the picture.
   await page.evaluate(() => document.querySelectorAll(".reveal").forEach((el) => el.classList.add("seen")));
-  await page.addStyleTag({ content: "header.top { visibility: hidden !important; }" });
+  // The card has its own headline, so the figure's title bar is left out of the picture, and so are
+  // the million-row figure's size chips and button, which would sit under the address.
+  await page.addStyleTag({ content: "header.top { visibility: hidden !important; } .fig-tag, .sc-controls { display: none !important; }" });
   await page.mouse.move(0, 0);
   await target.scrollIntoViewIfNeeded();
   await page.waitForTimeout(700);

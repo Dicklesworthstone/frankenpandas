@@ -223,17 +223,19 @@ export function spread(ratios: number[]) {
     const lo = Math.floor(i);
     return r[lo]! + (r[Math.ceil(i)]! - r[lo]!) * (i - lo);
   };
-  const [min, q1, med, q3, max] = [r[0]!, q(0.25), q(0.5), q(0.75), r[r.length - 1]!];
-  const lo = Math.log10(min);
+  const [q1, med, q3, max] = [q(0.25), q(0.5), q(0.75), r[r.length - 1]!];
+  // The axis starts at pandas' own speed (1×), or at the lower quartile if that is below it.
+  const base = Math.min(1, q1);
+  const lo = Math.log10(base);
   const span = Math.log10(max) - lo;
   const at = (x: number) => (((Math.log10(x) - lo) / span) * 100).toFixed(2);
   const f = (x: number) => (x >= 100 ? `${Math.round(x)}×` : x >= 10 ? `${x.toFixed(1)}×` : x >= 1 ? `${x.toFixed(2)}×` : `${x.toFixed(3)}×`);
-  const ticks = [0.01, 0.1, 1, 10, 100].filter((t) => t > min && t < max);
+  const ticks = [0.01, 0.1, 1, 10, 100].filter((t) => t >= base && t < max);
   return {
     q1: f(q1),
     med: f(med),
     q3: f(q3),
-    html: `<div class="spread" role="img" aria-label="Certified ratios run from ${f(min)} to ${f(max)}; the middle half of the lanes lies between ${f(q1)} and ${f(q3)}, with the median at ${f(med)}."><div class="sp-axis" aria-hidden="true">${ticks.map((t) => `<i class="sp-tick${t === 1 ? " one" : ""}" style="left:${at(t)}%"><span>${t}×</span></i>`).join("")}<b class="sp-iqr" style="left:${at(q1)}%;right:${(100 - +at(q3)).toFixed(2)}%"></b><b class="sp-med" style="left:${at(med)}%"></b><b class="sp-end lo" style="left:0"></b><b class="sp-end hi" style="left:100%"></b></div><div class="sp-labels" aria-hidden="true"><span class="lo"><b>${f(min)}</b>slowest</span><span class="mid" style="left:${at(med)}%"><b>${f(q1)} – ${f(q3)}</b>middle half · median ${f(med)}</span><span class="hi"><b>${f(max)}</b>fastest</span></div></div>`,
+    html: `<div class="spread" role="img" aria-label="The middle half of the certified lanes runs ${f(q1)} to ${f(q3)} faster than pandas, the median lane ${f(med)}, and the fastest ${f(max)}."><div class="sp-axis" aria-hidden="true">${ticks.map((t) => `<i class="sp-tick${t === 1 ? " one" : ""}${t === base ? " base" : ""}" style="left:${at(t)}%"><span>${t === 1 ? "1× = pandas" : `${t}×`}</span></i>`).join("")}<b class="sp-iqr" style="left:${at(q1)}%;right:${(100 - +at(q3)).toFixed(2)}%"></b><b class="sp-med" style="left:${at(med)}%"></b><b class="sp-end hi" style="left:100%"></b></div><div class="sp-labels" aria-hidden="true"><span class="mid" style="left:${at(med)}%"><b>${f(q1)} – ${f(q3)}</b>middle half · median ${f(med)}</span><span class="hi"><b>${f(max)}</b>fastest</span></div></div>`,
   };
 }
 

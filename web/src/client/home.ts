@@ -58,9 +58,11 @@ if (reduced) {
 // below; a smooth scroll aims at where its target was when it began. So after a jump (or a page
 // opened at a #chapter), the target is aimed at again whenever the page's height changes, for a
 // few seconds or until the reader scrolls, taps or presses a key.
-let pinned: { el: HTMLElement; until: number } | null = null;
+let pinned: { el: HTMLElement; until: number; instant?: boolean } | null = null;
 let settling = 0;
-function pin(hash: string) {
+/** `instant`: re-aim without a smooth scroll, as for a page opened at a place, which has nothing
+ * to animate from. */
+function pin(hash: string, instant = false) {
   let id = "";
   try {
     id = decodeURIComponent(hash.slice(1));
@@ -69,7 +71,7 @@ function pin(hash: string) {
   }
   const el = id ? document.getElementById(id) : null;
   // Long enough for a jump the length of a phone-sized page, with every figure on the way mounting.
-  pinned = el ? { el, until: performance.now() + 6000 } : null;
+  pinned = el ? { el, until: performance.now() + 6000, instant } : null;
   if (pinned && !settling) settling = window.setInterval(settle, 250);
 }
 // WebKit can cut a smooth scroll short when the page grows under it, and then no resize follows to
@@ -114,19 +116,36 @@ for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
 document.addEventListener("click", (e) => {
   const a = (e.target as Element).closest?.<HTMLAnchorElement>("a[href*='#']");
   const here = a && a.origin === location.origin && a.pathname === location.pathname && a.search === location.search;
-  if (here && a.hash && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) pin(a.hash);
+  if (!here || !a.hash || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  pin(a.hash);
+  // A smooth scroll past figures that have yet to mount restarts each time one of them grows the
+  // page, and a long jump crawls. Such a jump is made at once instead: the browser still follows
+  // the link (history, focus, :target), only without the animation.
+  if (pinned && !reduced && passesUnmounted(pinned.el)) {
+    pinned.instant = true;
+    const root = document.documentElement;
+    root.style.scrollBehavior = "auto";
+    requestAnimationFrame(() => requestAnimationFrame(() => root.style.removeProperty("scroll-behavior")));
+  }
 });
+function passesUnmounted(target: HTMLElement) {
+  const to = target.getBoundingClientRect().top;
+  return [...document.querySelectorAll<HTMLElement>("[data-figure]:not([data-mounted])")].some((f) => {
+    const y = f.getBoundingClientRect().top;
+    return to > 0 ? y > 0 && y < to : y < 0 && y > to;
+  });
+}
 // A chapter page (/speed/ and so on) is the same document, opened at its chapter.
 const opening = document.body.dataset.start;
 const startAt = opening && !location.hash ? document.getElementById(opening) : null;
 if (startAt) {
   startAt.scrollIntoView({ block: "start", behavior: "instant" });
-  pin(`#${opening}`);
-} else if (location.hash) pin(location.hash);
+  pin(`#${opening}`, true);
+} else if (location.hash) pin(location.hash, true);
 new ResizeObserver(() => {
   if (!pinned) return;
   if (performance.now() > pinned.until) pinned = null;
-  else pinned.el.scrollIntoView({ block: "start" });
+  else pinned.el.scrollIntoView({ block: "start", behavior: pinned.instant ? "instant" : "auto" });
 }).observe(document.body);
 
 // The numbers in the stat strips count up the first time they come into view, and end on exactly
@@ -181,3 +200,44 @@ const spy = new IntersectionObserver(
   { rootMargin: "-45% 0px -50% 0px" },
 );
 for (const el of document.querySelectorAll<HTMLElement>("[data-chapter]")) spy.observe(el);
+
+// Tab lists drawn by the build (the jobs): one panel shows at a time; arrow keys move between tabs.
+for (const list of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
+  const tabs = [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const select = (tab: HTMLButtonElement, focus = false) => {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute("aria-controls")!)?.classList.toggle("off", !on);
+    }
+    if (focus) tab.focus();
+  };
+  for (const t of tabs) t.addEventListener("click", () => select(t));
+  list.addEventListener("keydown", (e) => {
+    const i = tabs.indexOf(document.activeElement as HTMLButtonElement);
+    const d = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+    if (i < 0 || !d) return;
+    e.preventDefault();
+    select(tabs[(i + d + tabs.length) % tabs.length]!, true);
+  });
+}
+
+// "/" or the header's search button goes to the API lookup in the hero, as on most sites with a
+// search box.
+function lookUp() {
+  const look = document.querySelector<HTMLInputElement>("[data-look]");
+  if (!look || look.disabled) return false;
+  look.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+  look.focus({ preventScroll: true });
+  look.select();
+  return true;
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+  if ((e.target as HTMLElement).closest?.("input, textarea, select, [contenteditable]")) return;
+  if (lookUp()) e.preventDefault();
+});
+document.querySelector("[data-search]")?.addEventListener("click", (e) => {
+  if (lookUp()) e.preventDefault();
+});

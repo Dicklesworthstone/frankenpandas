@@ -140,7 +140,7 @@ export default async function hero(el: HTMLElement) {
             file ? h("a", { href: repo + file }, h("code", {}, fn!)) : h("code", {}, fn!),
           )
         : h("p", { class: "pd-test" }, e.status === "a" ? "Part of FrankenPandas' API, with the same name as in pandas." : "Not in FrankenPandas' API yet."),
-      example ? h("a", { class: "pd-run", href: "#run", onclick: () => handToPlayground(example.code) }, `Run “${example.label}” in the playground ↓`) : "",
+      example ? h("a", { class: "pd-run", href: "#write", onclick: () => handToPlayground(example.code) }, `Run “${example.label}” in the playground ↓`) : "",
     );
   }
   // The match list from the last lookup, kept under the details when one of its names is chosen.
