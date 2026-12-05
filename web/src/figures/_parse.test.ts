@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { heroExamples, playExamples } from "../samples";
+import { playExamples } from "../samples";
 import { parse, ParseError } from "./_parse";
 
 const names = ["df", "regions"];
@@ -105,5 +105,5 @@ test("a comment is skipped", () => {
 });
 
 test("every example on the page parses", () => {
-  for (const e of [...heroExamples, ...playExamples]) expect(() => parse(e.code, names)).not.toThrow();
+  for (const e of playExamples) expect(() => parse(e.code, names)).not.toThrow();
 });

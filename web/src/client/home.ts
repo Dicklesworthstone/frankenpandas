@@ -68,7 +68,8 @@ function pin(hash: string) {
     return; // A malformed escape in the URL; the browser will not have found a target either.
   }
   const el = id ? document.getElementById(id) : null;
-  pinned = el ? { el, until: performance.now() + 4000 } : null;
+  // Long enough for a jump the length of a phone-sized page, with every figure on the way mounting.
+  pinned = el ? { el, until: performance.now() + 6000 } : null;
   if (pinned && !settling) settling = window.setInterval(settle, 250);
 }
 // WebKit can cut a smooth scroll short when the page grows under it, and then no resize follows to
@@ -105,7 +106,13 @@ document.addEventListener("click", (e) => {
   const here = a && a.origin === location.origin && a.pathname === location.pathname && a.search === location.search;
   if (here && a.hash && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) pin(a.hash);
 });
-if (location.hash) pin(location.hash);
+// A chapter page (/speed/ and so on) is the same document, opened at its chapter.
+const opening = document.body.dataset.start;
+const startAt = opening && !location.hash ? document.getElementById(opening) : null;
+if (startAt) {
+  startAt.scrollIntoView({ block: "start", behavior: "instant" });
+  pin(`#${opening}`);
+} else if (location.hash) pin(location.hash);
 new ResizeObserver(() => {
   if (!pinned) return;
   if (performance.now() > pinned.until) pinned = null;

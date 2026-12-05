@@ -36,7 +36,7 @@ export function ms(x: number) {
   return x < 9.95 ? `${x.toFixed(1)} ms` : `${Math.round(x)} ms`;
 }
 
-// A line the hero hands to the playground. Kept until the playground takes it, since the
+// A line the API map hands to the playground. Kept until the playground takes it, since the
 // playground mounts only when it nears the viewport.
 let handoff: string | null = null;
 export function handToPlayground(code: string) {

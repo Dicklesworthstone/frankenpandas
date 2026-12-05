@@ -15,7 +15,7 @@ const names = Object.keys(tables);
 const methodLabel = (m: string) => (m === "__getitem__" ? "[ ]" : m === "__call__" ? "( )" : m);
 
 export default function play(el: HTMLElement) {
-  // A line handed over from the hero ("Edit this line in the playground") before this mounted.
+  // A line handed over from the API map ("Run an example") before this mounted.
   const first = takeHandoff() ?? playExamples[0]!.code;
   const input = h("textarea", { class: "ed-in", spellcheck: "false", autocapitalize: "off", autocomplete: "off", rows: 1, "aria-label": "A line of pandas to run", "aria-describedby": "play-help" }) as HTMLTextAreaElement;
   input.value = first;

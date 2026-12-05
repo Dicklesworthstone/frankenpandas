@@ -31,25 +31,18 @@ export interface Example {
   code: string;
 }
 
-/** The hero cell's buttons: one line of everyday pandas each. */
-export const heroExamples: Example[] = [
+/** The playground's buttons: one line of everyday pandas each, touching different parts of the library. */
+export const playExamples: Example[] = [
   { label: "filter + groupby", code: `df.query("units > 6").groupby("region").agg(total=("units", "sum"), orders=("units", "count"))` },
   { label: "pivot_table", code: `df.pivot_table(values="units", index="region", columns="product", aggfunc="sum")` },
   { label: "merge", code: `df.merge(regions, on="region").groupby("manager")["units"].sum()` },
   { label: "describe", code: `df["units"].describe()` },
   { label: "rolling", code: `df["units"].rolling(3).mean()` },
-  { label: "value_counts", code: `df["product"].value_counts()` },
-];
-
-/** More lines for the playground, chosen to touch different parts of the library. */
-export const playExamples: Example[] = [
   { label: "top 3 orders", code: `df.sort_values("units", ascending=False).head(3)` },
   { label: "eval", code: `df.eval("units * price")` },
   { label: "fill the gap", code: `df.fillna(0).groupby("day")["units"].sum()` },
-  { label: "inner merge", code: `df.merge(regions, on="region", how="inner").query("units >= target / 4")` },
   { label: "melt", code: `df.head(3).melt(id_vars=["region"], value_vars=["units", "price"])` },
   { label: "string methods", code: `df["region"].str.upper().value_counts()` },
-  { label: "nlargest", code: `df.nlargest(4, "units")` },
   { label: "correlation", code: `df[["day", "units", "price"]].corr()` },
   { label: "a mistake", code: `df.groupby("regoin").sum()` },
 ];

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { runCommand } from "./client/wasi";
 import { parse } from "./figures/_parse";
 import { selectPackets } from "./packets";
-import { alignPresets, heroExamples, playExamples, tables } from "./samples";
+import { alignPresets, playExamples, tables } from "./samples";
 
 const dist = resolve(import.meta.dir, "../engine/dist");
 const have = existsSync(join(dist, "fp-core.wasm")) && existsSync(join(dist, "fp-io.wasm"));
@@ -26,7 +26,7 @@ async function call(engine: "core" | "io", request: object) {
 
 describe.skipIf(!have)("engine", () => {
   test("every example line runs", async () => {
-    for (const e of [...heroExamples, ...playExamples]) {
+    for (const e of playExamples) {
       const reply = await call("core", { op: "run", tables, ...parse(e.code, Object.keys(tables)) });
       if (e.label === "a mistake") {
         expect(reply.ok).toBe(false);
