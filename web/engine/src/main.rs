@@ -20,8 +20,9 @@ mod replay;
 mod run;
 mod table;
 
-use serde_json::{Value, json};
 use std::io::Read;
+
+use serde_json::{Value, json};
 
 fn main() {
     let mut input = String::new();
@@ -37,27 +38,32 @@ fn main() {
 
 fn handle(request: &Value) -> Value {
     let op = request.get("op").and_then(Value::as_str).unwrap_or("");
+    let error = |e: String| json!({ "error": e });
+    // An error is an object with `error`; `run` adds the calls it made before the one that failed.
     let result = match op {
         "run" => run::run(request),
-        "align" => figures::align(request),
-        "logic" => figures::logic(request),
+        "align" => figures::align(request).map_err(error),
+        "logic" => figures::logic(request).map_err(error),
         #[cfg(feature = "io")]
-        "io" => figures::io(request),
-        "decide" => figures::decide(request),
-        "replay" => replay::replay(request),
-        _ => Err(format!("unknown op `{op}`")),
+        "io" => figures::io(request).map_err(error),
+        "decide" => figures::decide(request).map_err(error),
+        "replay" => replay::replay(request).map_err(error),
+        _ => Err(error(format!("unknown op `{op}`"))),
     };
-    match result {
-        Ok(Value::Object(mut map)) => {
-            map.insert("ok".into(), Value::Bool(true));
+    let (ok, value) = match result {
+        Ok(v) => (true, v),
+        Err(v) => (false, v),
+    };
+    match value {
+        Value::Object(mut map) => {
+            map.insert("ok".into(), Value::Bool(ok));
             Value::Object(map)
         }
-        Ok(other) => json!({ "ok": true, "value": other }),
-        Err(error) => json!({ "ok": false, "error": error }),
+        other => json!({ "ok": ok, "value": other }),
     }
 }
 
-/// Every error the crates return, as the message a pandas user would read.
+/// An error from the crates, passed to the page as its own message.
 pub fn fail(e: impl std::fmt::Display) -> String {
     e.to_string()
 }

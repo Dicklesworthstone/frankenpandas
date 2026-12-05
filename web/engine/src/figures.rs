@@ -2,16 +2,23 @@
 //! ledger, three-valued logic and validity bits, IO round trips, and the
 //! runtime's admission decisions.
 
-use crate::{fail, table};
+use std::time::Instant;
+
 use frankenpandas::prelude::*;
 use serde_json::{Value, json};
-use std::time::Instant;
+
+use crate::{fail, table};
 
 fn label_of(v: &Value) -> Result<IndexLabel, String> {
     match v {
-        Value::Number(n) => n.as_i64().map(IndexLabel::from).ok_or_else(|| format!("index label {n} should be a whole number")),
+        Value::Number(n) => n
+            .as_i64()
+            .map(IndexLabel::from)
+            .ok_or_else(|| format!("index label {n} should be a whole number")),
         Value::String(s) => Ok(IndexLabel::from(s.as_str())),
-        other => Err(format!("index label {other} should be text or a whole number")),
+        other => Err(format!(
+            "index label {other} should be text or a whole number"
+        )),
     }
 }
 
@@ -19,30 +26,67 @@ fn value_of(v: &Value) -> Result<Scalar, String> {
     match v {
         Value::Null => Ok(Scalar::Null(NullKind::NaN)),
         Value::Bool(b) => Ok(Scalar::Bool(*b)),
-        Value::Number(n) => Ok(n.as_i64().map_or_else(|| Scalar::Float64(n.as_f64().unwrap_or(f64::NAN)), Scalar::Int64)),
+        Value::Number(n) => Ok(n.as_i64().map_or_else(
+            || Scalar::Float64(n.as_f64().unwrap_or(f64::NAN)),
+            Scalar::Int64,
+        )),
         Value::String(s) => Ok(Scalar::Utf8(s.clone())),
         other => Err(format!("value {other} is not a scalar")),
     }
 }
 
+/// The page's values as pandas would hold them: ints with a missing value among them become
+/// float64, as `pd.Series([1, None, 3])` does.
+fn values_of(raw: &[Value]) -> Result<Vec<Scalar>, String> {
+    let mut values = raw.iter().map(value_of).collect::<Result<Vec<_>, _>>()?;
+    let holes = values.iter().any(Scalar::is_missing);
+    let ints = values
+        .iter()
+        .all(|v| v.is_missing() || matches!(v, Scalar::Int64(_) | Scalar::Float64(_)));
+    if holes && ints {
+        for v in &mut values {
+            if let Scalar::Int64(i) = *v {
+                // Exact for the |i| < 2**53 a page input carries.
+                #[allow(clippy::cast_precision_loss)]
+                let f = i as f64;
+                *v = Scalar::Float64(f);
+            }
+        }
+    }
+    Ok(values)
+}
+
 /// `{ name, index: [...], values: [...] }` from the page.
 fn series_from(spec: &Value, fallback: &str) -> Result<Series, String> {
     let name = spec.get("name").and_then(Value::as_str).unwrap_or(fallback);
-    let labels = spec.get("index").and_then(Value::as_array).ok_or("a series needs an index")?;
-    let values = spec.get("values").and_then(Value::as_array).ok_or("a series needs values")?;
+    let labels = spec
+        .get("index")
+        .and_then(Value::as_array)
+        .ok_or("a series needs an index")?;
+    let values = spec
+        .get("values")
+        .and_then(Value::as_array)
+        .ok_or("a series needs values")?;
     if labels.len() != values.len() {
-        return Err(format!("{name} has {} labels and {} values", labels.len(), values.len()));
+        return Err(format!(
+            "{name} has {} labels and {} values",
+            labels.len(),
+            values.len()
+        ));
     }
     if labels.len() > 64 {
         return Err("this figure takes up to 64 labels".to_owned());
     }
     let labels = labels.iter().map(label_of).collect::<Result<Vec<_>, _>>()?;
-    let values = values.iter().map(value_of).collect::<Result<Vec<_>, _>>()?;
+    let values = values_of(values)?;
     Series::from_values(name, labels, values).map_err(fail)
 }
 
 fn policy_from(request: &Value) -> RuntimePolicy {
-    let cap = request.get("cap").and_then(Value::as_u64).and_then(|c| usize::try_from(c).ok());
+    let cap = request
+        .get("cap")
+        .and_then(Value::as_u64)
+        .and_then(|c| usize::try_from(c).ok());
     match request.get("mode").and_then(Value::as_str) {
         Some("hardened") => RuntimePolicy::hardened(cap),
         _ => RuntimePolicy::strict(),
@@ -50,7 +94,11 @@ fn policy_from(request: &Value) -> RuntimePolicy {
 }
 
 fn ledger_json(ledger: &EvidenceLedger) -> Value {
-    let cards: Vec<String> = ledger.records().iter().map(|r| decision_to_card(r).render_plain()).collect();
+    let cards: Vec<String> = ledger
+        .records()
+        .iter()
+        .map(|r| decision_to_card(r).render_plain())
+        .collect();
     json!({
         "records": serde_json::to_value(ledger.records()).unwrap_or(Value::Null),
         "witnesses": serde_json::to_value(ledger.semantic_witnesses()).unwrap_or(Value::Null),
@@ -65,7 +113,10 @@ pub fn align(request: &Value) -> Result<Value, String> {
     let plan = align_union(left.index(), right.index());
     let policy = policy_from(request);
     let mut ledger = EvidenceLedger::new();
-    let op = request.get("operator").and_then(Value::as_str).unwrap_or("add");
+    let op = request
+        .get("operator")
+        .and_then(Value::as_str)
+        .unwrap_or("add");
     let started = Instant::now();
     let result = match op {
         "add" => left.add_with_policy(&right, &policy, &mut ledger),
@@ -75,7 +126,11 @@ pub fn align(request: &Value) -> Result<Value, String> {
         other => return Err(format!("unknown operator {other}")),
     };
     let micros = started.elapsed().as_secs_f64() * 1e6;
-    let pos = |p: &[Option<usize>]| p.iter().map(|x| x.map_or(Value::Null, |v| json!(v))).collect::<Vec<_>>();
+    let pos = |p: &[Option<usize>]| {
+        p.iter()
+            .map(|x| x.map_or(Value::Null, |v| json!(v)))
+            .collect::<Vec<_>>()
+    };
     Ok(json!({
         "left": table::series(&left),
         "right": table::series(&right),
@@ -96,7 +151,10 @@ fn pack_bits(mask: &ValidityMask) -> (Vec<String>, Vec<bool>) {
     let words = bits
         .chunks(64)
         .map(|chunk| {
-            let word = chunk.iter().enumerate().fold(0u64, |w, (i, &b)| if b { w | (1 << i) } else { w });
+            let word = chunk
+                .iter()
+                .enumerate()
+                .fold(0u64, |w, (i, &b)| if b { w | (1 << i) } else { w });
             format!("{word:016x}")
         })
         .collect();
@@ -116,47 +174,69 @@ pub fn logic(request: &Value) -> Result<Value, String> {
             b.push(y.clone());
         }
     }
-    let to_bool = |vs: &[Value]| -> Vec<Scalar> { vs.iter().map(|v| v.as_bool().map_or(Scalar::Null(NullKind::Null), Scalar::Bool)).collect() };
+    let to_bool = |vs: &[Value]| -> Vec<Scalar> {
+        vs.iter()
+            .map(|v| {
+                v.as_bool()
+                    .map_or(Scalar::Null(NullKind::Null), Scalar::Bool)
+            })
+            .collect()
+    };
     let idx: Vec<IndexLabel> = (0..9).map(IndexLabel::from).collect();
     let sa = Series::from_values("a", idx.clone(), to_bool(&a)).map_err(fail)?;
     let sb = Series::from_values("b", idx, to_bool(&b)).map_err(fail)?;
-    out.insert("kleene".into(), json!({
-        "a": sa.values().iter().map(table::cell).collect::<Vec<_>>(),
-        "b": sb.values().iter().map(table::cell).collect::<Vec<_>>(),
-        "and": sa.and(&sb).map(|s| table::series(&s)).map_err(fail)?,
-        "or": sa.or(&sb).map(|s| table::series(&s)).map_err(fail)?,
-        "dtype": sa.column().dtype().to_string(),
-    }));
+    out.insert(
+        "kleene".into(),
+        json!({
+            "a": sa.values().iter().map(table::cell).collect::<Vec<_>>(),
+            "b": sb.values().iter().map(table::cell).collect::<Vec<_>>(),
+            "and": sa.and(&sb).map(|s| table::series(&s)).map_err(fail)?,
+            "or": sa.or(&sb).map(|s| table::series(&s)).map_err(fail)?,
+            "dtype": sa.column().dtype().to_string(),
+        }),
+    );
 
     if let Some(values) = request.get("values").and_then(Value::as_array) {
         if values.len() > 256 {
             return Err("this figure takes up to 256 values".to_owned());
         }
-        let scalars: Vec<Scalar> = values.iter().map(value_of).collect::<Result<_, _>>()?;
-        let idx: Vec<IndexLabel> = (0..i64::try_from(scalars.len()).unwrap_or(0)).map(IndexLabel::from).collect();
+        let scalars = values_of(values)?;
+        let idx: Vec<IndexLabel> = (0..i64::try_from(scalars.len()).unwrap_or(0))
+            .map(IndexLabel::from)
+            .collect();
         let s = Series::from_values("x", idx, scalars).map_err(fail)?;
         let (words, bits) = pack_bits(s.column().validity());
-        let reduce = |r: Result<Scalar, FrameError>| r.map_or_else(|e| json!({ "error": e.to_string() }), |v| table::scalar(&v));
-        out.insert("mask".into(), json!({
-            "series": table::series(&s),
-            "dtype": s.column().dtype().to_string(),
-            "bits": bits,
-            "words": words,
-            "valid": s.column().validity().count_valid(),
-            "len": s.len(),
-            "sum": reduce(s.sum()),
-            "mean": reduce(s.mean()),
-            "count": s.count(),
-            "isna": s.isna().map(|x| table::series(&x)).map_err(fail)?,
-            "fillna0": s.fillna(&Scalar::Int64(0)).map(|x| table::series(&x)).map_err(fail)?,
-        }));
+        let reduce = |r: Result<Scalar, FrameError>| {
+            r.map_or_else(|e| json!({ "error": e.to_string() }), |v| table::scalar(&v))
+        };
+        out.insert(
+            "mask".into(),
+            json!({
+                "series": table::series(&s),
+                "dtype": s.column().dtype().to_string(),
+                "bits": bits,
+                "words": words,
+                "valid": s.column().validity().count_valid(),
+                "len": s.len(),
+                "sum": reduce(s.sum()),
+                "mean": reduce(s.mean()),
+                "count": s.count(),
+                "isna": s.isna().map(|x| table::series(&x)).map_err(fail)?,
+                "fillna0": s.fillna(&Scalar::Int64(0)).map(|x| table::series(&x)).map_err(fail)?,
+            }),
+        );
     }
     Ok(Value::Object(out))
 }
 
 #[cfg(feature = "io")]
 fn hex_head(bytes: &[u8], n: usize) -> String {
-    bytes.iter().take(n).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+    bytes
+        .iter()
+        .take(n)
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(feature = "io")]
@@ -185,7 +265,12 @@ fn round_trip(original: &DataFrame, back: &DataFrame) -> Value {
             _ => changed.push(json!({ "name": name, "why": "not in the read-back frame" })),
         }
     }
-    let extra: Vec<String> = back.column_names().into_iter().filter(|n| original.column(n).is_none()).cloned().collect();
+    let extra: Vec<String> = back
+        .column_names()
+        .into_iter()
+        .filter(|n| original.column(n).is_none())
+        .cloned()
+        .collect();
     json!({ "same": same, "changed": changed, "extra": extra, "shape": [back.len(), back.column_names().len()] })
 }
 
@@ -194,7 +279,10 @@ fn round_trip(original: &DataFrame, back: &DataFrame) -> Value {
 pub fn io(request: &Value) -> Result<Value, String> {
     let csv = request.get("csv").and_then(Value::as_str).ok_or("no csv")?;
     let df = read_csv_str(csv).map_err(fail)?;
-    let only: Option<Vec<&str>> = request.get("formats").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).collect());
+    let only: Option<Vec<&str>> = request
+        .get("formats")
+        .and_then(Value::as_array)
+        .map(|v| v.iter().filter_map(Value::as_str).collect());
     let wanted = |f: &str| only.as_ref().is_none_or(|o| o.contains(&f));
     let mut rows = Vec::new();
 
@@ -244,26 +332,74 @@ pub fn io(request: &Value) -> Result<Value, String> {
         };
     }
 
-    text_format!("csv", "CSV", write_csv_string(&df), |s: &str| Some(read_csv_str(s)));
-    text_format!("json", "JSON (records)", write_json_string(&df, JsonOrient::Records), |s: &str| Some(read_json_str(s, JsonOrient::Records)));
-    text_format!("jsonl", "JSON Lines", write_jsonl_string(&df), |s: &str| Some(read_jsonl_str(s)));
-    text_format!("html", "HTML", write_html_string(&df), |s: &str| Some(read_html_str(s)));
-    text_format!("xml", "XML", write_xml_string(&df), |s: &str| Some(read_xml_str(s)));
-    text_format!("markdown", "Markdown", write_markdown_string(&df), |_s: &str| None);
+    text_format!("csv", "CSV", write_csv_string(&df), |s: &str| Some(
+        read_csv_str(s)
+    ));
+    text_format!(
+        "json",
+        "JSON (records)",
+        write_json_string(&df, JsonOrient::Records),
+        |s: &str| Some(read_json_str(s, JsonOrient::Records))
+    );
+    text_format!("jsonl", "JSON Lines", write_jsonl_string(&df), |s: &str| {
+        Some(read_jsonl_str(s))
+    });
+    text_format!("html", "HTML", write_html_string(&df), |s: &str| Some(
+        read_html_str(s)
+    ));
+    text_format!("xml", "XML", write_xml_string(&df), |s: &str| Some(
+        read_xml_str(s)
+    ));
+    text_format!(
+        "markdown",
+        "Markdown",
+        write_markdown_string(&df),
+        |_s: &str| None
+    );
     text_format!("latex", "LaTeX", write_latex_string(&df), |_s: &str| None);
-    binary_format!("parquet", "Parquet", write_parquet_bytes(&df), |b: &[u8]| read_parquet_bytes(b));
-    binary_format!("feather", "Feather (Arrow IPC file)", write_feather_bytes(&df), |b: &[u8]| read_feather_bytes(b));
-    binary_format!("arrow", "Arrow IPC stream", write_ipc_stream_bytes(&df), |b: &[u8]| read_ipc_stream_bytes(b));
-    binary_format!("excel", "Excel (.xlsx)", write_excel_bytes(&df), |b: &[u8]| read_excel_bytes(b, &ExcelReadOptions::default()));
-    binary_format!("pickle", "pickle", write_pickle_bytes(&df), |b: &[u8]| read_pickle_bytes(b));
-    binary_format!("stata", "Stata (.dta)", write_stata_bytes(&df), |b: &[u8]| read_stata_bytes(b, true));
+    binary_format!(
+        "parquet",
+        "Parquet",
+        write_parquet_bytes(&df),
+        |b: &[u8]| read_parquet_bytes(b)
+    );
+    binary_format!(
+        "feather",
+        "Feather (Arrow IPC file)",
+        write_feather_bytes(&df),
+        |b: &[u8]| read_feather_bytes(b)
+    );
+    binary_format!(
+        "arrow",
+        "Arrow IPC stream",
+        write_ipc_stream_bytes(&df),
+        |b: &[u8]| read_ipc_stream_bytes(b)
+    );
+    binary_format!(
+        "excel",
+        "Excel (.xlsx)",
+        write_excel_bytes(&df),
+        |b: &[u8]| read_excel_bytes(b, &ExcelReadOptions::default())
+    );
+    binary_format!("pickle", "pickle", write_pickle_bytes(&df), |b: &[u8]| {
+        read_pickle_bytes(b)
+    });
+    binary_format!(
+        "stata",
+        "Stata (.dta)",
+        write_stata_bytes(&df),
+        |b: &[u8]| read_stata_bytes(b, true)
+    );
 
     let svg = match request.get("plot").and_then(Value::as_str) {
         Some(kind) => {
             let numeric: Vec<&str> = df
                 .column_names()
                 .into_iter()
-                .filter(|n| df.column(n).is_some_and(|c| matches!(c.dtype(), DType::Int64 | DType::Float64)))
+                .filter(|n| {
+                    df.column(n)
+                        .is_some_and(|c| matches!(c.dtype(), DType::Int64 | DType::Float64))
+                })
                 .map(String::as_str)
                 .collect();
             let plotted = df.select_columns(&numeric).map_err(fail)?;
@@ -287,14 +423,25 @@ pub fn decide(request: &Value) -> Result<Value, String> {
     let mut ledger = EvidenceLedger::new();
     let action = match request.get("kind").and_then(Value::as_str) {
         Some("join") => {
-            let rows = request.get("rows").and_then(Value::as_u64).ok_or("a join decision needs rows")?;
+            let rows = request
+                .get("rows")
+                .and_then(Value::as_u64)
+                .ok_or("a join decision needs rows")?;
             policy.decide_join_admission(usize::try_from(rows).unwrap_or(usize::MAX), &mut ledger)
         }
         _ => {
-            let subject = request.get("subject").and_then(Value::as_str).unwrap_or("read_csv");
-            let detail = request.get("detail").and_then(Value::as_str).unwrap_or("engine='pyarrow'");
+            let subject = request
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or("read_csv");
+            let detail = request
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or("engine='pyarrow'");
             policy.decide_unknown_feature(subject, detail, &mut ledger)
         }
     };
-    Ok(json!({ "action": serde_json::to_value(action).unwrap_or(Value::Null), "ledger": ledger_json(&ledger) }))
+    Ok(
+        json!({ "action": serde_json::to_value(action).unwrap_or(Value::Null), "ledger": ledger_json(&ledger) }),
+    )
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the two engine modules the site loads:
-#   dist/fp-core.wasm  the playground, alignment, missing values, packet replay, runtime decisions
-#   dist/fp-io.wasm    the same plus every IO writer/reader and the SVG plots (--features io)
+#   dist/fp-core.wasm  the playground (SVG plots included), alignment, missing values, packet replay, runtime decisions
+#   dist/fp-io.wasm    the same plus every file-format writer and reader (--features io)
 #
 # The crates need the pinned nightly (portable_simd). Cargo goes through rch,
 # as AGENTS.md asks; rch is run from outside the repository so it builds here
@@ -23,10 +23,12 @@ fi
 cargo_build() {
   local neutral
   neutral="$(mktemp -d)"
+  local status=0
   (cd "$neutral" && RUSTUP_TOOLCHAIN="$toolchain" rch exec -- cargo build \
     --manifest-path "$here/Cargo.toml" --target-dir "$target" \
-    --release --target wasm32-wasip1 "$@")
+    --release --target wasm32-wasip1 "$@") || status=$?
   rmdir "$neutral"
+  return "$status"
 }
 
 finish() {

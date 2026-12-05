@@ -16,14 +16,16 @@ name = "fp-web"
 path = "src/main.rs"
 
 [features]
-# The IO round trips and SVG plots live in a second module (fp-io.wasm) that
-# the page loads only when that chapter scrolls into view.
+# The file-format writers and readers live in a second module (fp-io.wasm),
+# which the page downloads only when its reader asks for the formats figure.
+# Both modules draw SVG plots.
 io = []
 
 [dependencies]
 frankenpandas = { path = "../../crates/frankenpandas", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order keeps keyword arguments and packet columns in the order they were written.
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [lints.rust]
 unsafe_code = "forbid"
