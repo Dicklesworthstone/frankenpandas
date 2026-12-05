@@ -3,7 +3,7 @@
 // larger engine (fp-io.wasm), fetched when the reader asks for it.
 import { call, engines, kb, loaded } from "../client/engine";
 import { orders } from "../samples";
-import { h, ms, segmented, status } from "./lib";
+import { h, latest, ms, segmented, status } from "./lib";
 
 interface Trip {
   same: { name: string; dtype: string; dtype_kept: boolean }[];
@@ -55,38 +55,52 @@ export default function formats(el: HTMLElement) {
 
   let rows: Format[] = [];
   let pick = 0;
+  let tabs: HTMLButtonElement[] = [];
 
+  // The tabs are built once per run; choosing one updates them in place, so the tab that was
+  // pressed keeps keyboard focus.
   function drawTiles() {
     tiles.classList.remove("running");
     tiles.removeAttribute("tabindex");
     tiles.setAttribute("role", "tablist");
     tiles.setAttribute("aria-label", "Formats");
+    pane.id = "fmt-pane";
     pane.setAttribute("role", "tabpanel");
-    tiles.replaceChildren(
-      ...rows.map((f, i) => {
-        const t = f.round_trip;
-        const ok = f.error ? "bad" : !t ? "write" : t.error || t.changed.length ? "bad" : "ok";
-        return h(
-          "button",
-          { type: "button", role: "tab", class: `tile ${ok}`, "aria-selected": String(i === pick), tabindex: i === pick ? 0 : -1, onclick: () => select(i) },
-          h("b", {}, f.label),
-          h("span", {}, f.error ? "error" : `${f.bytes!.toLocaleString("en-US")} bytes`),
-          h("small", {}, ok === "ok" ? "read back equal" : ok === "write" ? "write only" : "differs"),
-        );
-      }),
-    );
+    tabs = rows.map((f, i) => {
+      const t = f.round_trip;
+      const ok = f.error ? "bad" : !t ? "write" : t.error || t.changed.length ? "bad" : "ok";
+      return h(
+        "button",
+        { type: "button", role: "tab", id: `fmt-tab-${i}`, "aria-controls": "fmt-pane", class: `tile ${ok}`, onclick: () => select(i) },
+        h("b", {}, f.label),
+        h("span", {}, f.error ? "error" : `${f.bytes!.toLocaleString("en-US")} bytes`),
+        h("small", {}, ok === "ok" ? "read back equal" : ok === "write" ? "write only" : "differs"),
+      );
+    });
+    tiles.replaceChildren(...tabs);
   }
   tiles.addEventListener("keydown", (e) => {
-    const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
-    if (!d || !rows.length) return;
+    if (!tabs.length) return;
+    const n = tabs.length;
+    const to =
+      e.key === "ArrowRight" || e.key === "ArrowDown" ? (pick + 1) % n
+      : e.key === "ArrowLeft" || e.key === "ArrowUp" ? (pick - 1 + n) % n
+      : e.key === "Home" ? 0
+      : e.key === "End" ? n - 1
+      : -1;
+    if (to < 0) return;
     e.preventDefault();
-    select((pick + d + rows.length) % rows.length, true);
+    select(to, true);
   });
 
   function select(i: number, focus = false) {
     pick = i;
-    drawTiles();
-    if (focus) (tiles.children[i] as HTMLElement | undefined)?.focus();
+    tabs.forEach((b, j) => {
+      b.setAttribute("aria-selected", String(i === j));
+      b.tabIndex = i === j ? 0 : -1;
+    });
+    pane.setAttribute("aria-labelledby", `fmt-tab-${i}`);
+    if (focus) tabs[i]?.focus();
     const f = rows[i]!;
     if (f.error) {
       pane.replaceChildren(h("h3", {}, f.label), h("p", { class: "out-error" }, f.error));
@@ -112,15 +126,19 @@ export default function formats(el: HTMLElement) {
     );
   }
 
+  // aria-disabled rather than disabled while it runs, so keyboard focus stays on the button.
+  let running = false;
   async function runAll() {
-    go.disabled = true;
+    if (running) return;
+    running = true;
+    go.setAttribute("aria-disabled", "true");
     if (!rows.length) tiles.classList.add("running");
     status(line, loaded("io") ? "Writing and reading…" : `Fetching the IO engine (${size})…`, "wait");
     try {
       const reply = await call<{ formats: Format[] }>("io", { op: "io", csv: orders });
       if (!reply.ok) throw Error(reply.error);
+      if (!reply.data.formats.length) throw Error("the engine wrote no formats");
       rows = reply.data.formats;
-      pick = 0;
       drawTiles();
       select(0);
       const back = rows.filter((f) => f.round_trip && !f.round_trip.error && !f.round_trip.changed.length).length;
@@ -131,7 +149,8 @@ export default function formats(el: HTMLElement) {
       tiles.classList.remove("running");
       status(line, `The IO engine could not run: ${e instanceof Error ? e.message : e}`, "err");
     } finally {
-      go.disabled = false;
+      go.removeAttribute("aria-disabled");
+      running = false;
     }
   }
   go.addEventListener("click", () => void runAll());
@@ -142,17 +161,22 @@ export default function formats(el: HTMLElement) {
     plotDrawn = true;
     const out = h("div", { class: "plot-svg" });
     const pl = h("p", { class: "status", role: "status" });
-    const draw = async (kind: string) => {
-      const reply = await call<{ svg: string | { error: string } }>("io", { op: "io", csv: orders, formats: [], plot: kind });
-      if (reply.ok && typeof reply.data.svg === "string") {
-        out.innerHTML = reply.data.svg;
-        out.querySelector("svg")?.setAttribute("role", "img");
-        out.querySelector("svg")?.setAttribute("aria-label", `DataFrame.plot.${kind} of the numeric columns, drawn by FrankenPandas`);
-        status(pl, `Drawn by plot_render.rs in ${ms(reply.ms)}, as an SVG string; no matplotlib, no browser charting library.`, "ok");
-      } else {
-        status(pl, `Could not draw: ${reply.error ?? (reply.data.svg as { error: string })?.error}`, "err");
+    // One drawing at a time, so the kind last chosen is the one shown.
+    const draw = latest(async (kind: string) => {
+      try {
+        const reply = await call<{ svg: string | { error: string } }>("io", { op: "io", csv: orders, formats: [], plot: kind });
+        if (reply.ok && typeof reply.data.svg === "string") {
+          out.innerHTML = reply.data.svg;
+          out.querySelector("svg")?.setAttribute("role", "img");
+          out.querySelector("svg")?.setAttribute("aria-label", `DataFrame.plot.${kind} of the numeric columns, drawn by FrankenPandas`);
+          status(pl, `Drawn by plot_render.rs in ${ms(reply.ms)}, as an SVG string; no matplotlib, no browser charting library.`, "ok");
+        } else {
+          status(pl, `Could not draw: ${reply.error ?? (reply.data.svg as { error: string } | undefined)?.error ?? "no drawing came back"}`, "err");
+        }
+      } catch (e) {
+        status(pl, `The IO engine could not run: ${e instanceof Error ? e.message : e}`, "err");
       }
-    };
+    });
     plotBox.replaceChildren(
       h("h3", {}, "Plots, drawn in Rust"),
       h("p", { class: "muted" }, "The same frame through DataFrame.plot. FrankenPandas renders eleven plot kinds to deterministic SVG itself; the drawing below is its unedited output."),

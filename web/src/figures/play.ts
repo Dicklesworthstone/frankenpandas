@@ -4,17 +4,19 @@ import { call } from "../client/engine";
 import { playExamples, tables } from "../samples";
 import { parse, ParseError } from "./_parse";
 import { tableHtml, type Out } from "./_table";
-import { h, highlight, latest, ms, status } from "./lib";
+import { h, highlight, latest, ms, status, takeHandoff } from "./lib";
 
 interface Reply {
-  trace?: { m: string; from: string; to: string }[];
+  /** The calls that ran; on an error, the last is the one that raised, with `to: null`. */
+  trace?: { m: string; from: string; to: string | null }[];
 }
 
 const names = Object.keys(tables);
 const methodLabel = (m: string) => (m === "__getitem__" ? "[ ]" : m === "__call__" ? "( )" : m);
 
 export default function play(el: HTMLElement) {
-  const first = playExamples[0]!.code;
+  // A line handed over from the hero ("Edit this line in the playground") before this mounted.
+  const first = takeHandoff() ?? playExamples[0]!.code;
   const input = h("textarea", { class: "ed-in", spellcheck: "false", autocapitalize: "off", autocomplete: "off", rows: 1, "aria-label": "A line of pandas to run", "aria-describedby": "play-help" }) as HTMLTextAreaElement;
   input.value = first;
   const shade = h("pre", { class: "ed-hl", "aria-hidden": "true" });
@@ -25,7 +27,8 @@ export default function play(el: HTMLElement) {
   for (const e of playExamples) chips.append(h("button", { type: "button", class: "chip", onclick: () => load(e.code) }, e.label));
 
   const trace = h("ol", { class: "trace", "aria-label": "Calls, and the type each returned" });
-  const out = h("div", { class: "play-out", "aria-live": "polite" });
+  // The status line below announces each run; the output itself is not a live region.
+  const out = h("div", { class: "play-out" });
   const line = h("p", { class: "status", role: "status" });
 
   // The input tables, for reference.
@@ -46,14 +49,15 @@ export default function play(el: HTMLElement) {
   };
   input.addEventListener("input", paint);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    // Enter that confirms an input method's composition is not a request to run.
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void run();
     }
   });
   runBtn.addEventListener("click", () => void run());
-  document.addEventListener("fp:play", (e) => {
-    const code = (e as CustomEvent<string>).detail;
+  document.addEventListener("fp:play", () => {
+    const code = takeHandoff();
     if (code) load(code);
   });
 
@@ -64,18 +68,32 @@ export default function play(el: HTMLElement) {
   }
 
   const run = latest(async () => {
-    const src = input.value.trim();
+    const src = input.value;
     trace.replaceChildren();
+    if (!src.trim()) {
+      out.replaceChildren();
+      status(line, "Type a line of pandas first, such as df.head().", "err");
+      return;
+    }
     let parsed;
     try {
       parsed = parse(src, names);
     } catch (e) {
-      if (e instanceof ParseError) {
-        out.innerHTML = tableHtml({ kind: "error", text: `${e.message}\n${src}\n${" ".repeat(Math.max(0, e.at))}^` });
-        status(line, "The page could not read this line; nothing was sent to the engine.", "err");
+      if (!(e instanceof ParseError)) {
+        out.replaceChildren();
+        status(line, `The page could not read this line: ${e instanceof Error ? e.message : e}`, "err");
         return;
       }
-      throw e;
+      // The line of the text that holds the problem, with a caret under it.
+      const from = src.lastIndexOf("\n", e.at - 1) + 1;
+      const to = src.indexOf("\n", e.at);
+      const text = src.slice(from, to < 0 ? src.length : to).replaceAll("\t", " ");
+      out.replaceChildren(
+        h("div", { class: "out-error" }, e.message),
+        h("pre", { class: "caret", tabindex: 0, role: "region", "aria-label": "The line, marked where reading stopped" }, `${text}\n${" ".repeat(Math.max(0, e.at - from))}^`),
+      );
+      status(line, "The page could not read this line; nothing was sent to the engine.", "err");
+      return;
     }
     status(line, "Running…", "wait");
     el.classList.add("busy");
@@ -83,15 +101,20 @@ export default function play(el: HTMLElement) {
       const reply = await call<Out & Reply & { ok: boolean; error?: string }>("core", { op: "run", tables, ...parsed });
       trace.replaceChildren(
         h("li", { class: "t-start" }, h("code", {}, parsed.start), h("span", {}, "DataFrame")),
-        ...(reply.data.trace ?? parsed.steps.map((s) => ({ m: s.m, to: "" }))).map((t) => h("li", {}, h("code", {}, methodLabel(t.m)), t.to ? h("span", {}, t.to) : null)),
+        ...(reply.data.trace ?? []).map((t) =>
+          h("li", t.to ? {} : { class: "t-err" }, h("code", {}, methodLabel(t.m)), h("span", {}, t.to ?? "raised")),
+        ),
       );
       if (reply.ok) {
         out.innerHTML = tableHtml(reply.data, { label: "Playground output" });
         status(line, `${parsed.steps.length} call${parsed.steps.length === 1 ? "" : "s"} in ${ms(reply.ms)}, in this tab.`, "ok");
       } else {
-        out.innerHTML = tableHtml({ kind: "error", text: reply.error ?? "error" });
-        const notWired = /not wired|this page wires/.test(reply.error ?? "");
-        status(line, notWired ? "This page does not wire that call; the message above lists what it does." : `FrankenPandas raised an error after ${ms(reply.ms)}.`, "err");
+        const error = reply.error ?? "error";
+        out.innerHTML = tableHtml({ kind: "error", text: error });
+        // The page's own limits (what it wires, sizes, an unfinished line) read differently from
+        // an error FrankenPandas raised.
+        const page = /this page|this demo|\bhere\b|the line (ends on|already has)/.test(error);
+        status(line, page ? "This page does not run that line as written; the message below says why." : `FrankenPandas raised an error after ${ms(reply.ms)}.`, "err");
       }
     } catch (e) {
       status(line, `The engine could not run: ${e instanceof Error ? e.message : e}`, "err");

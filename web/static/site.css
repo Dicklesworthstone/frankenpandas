@@ -188,6 +188,9 @@ code.h { font-size: 0.82em; padding: 0.02em 0.22em; border-radius: 10px; letter-
 .btn.sm { min-height: 38px; padding: 0 14px; font-size: 14px; border-radius: 11px; }
 .btn:active { transform: translateY(1px); }
 .btn:disabled { opacity: 0.55; cursor: progress; }
+/* Busy but still focusable, so a keyboard user's focus stays on the button that started the work. */
+.btn[aria-disabled="true"] { opacity: 0.55; cursor: progress; transform: none; }
+.btn.go[aria-disabled="true"]:hover { background: var(--lime); box-shadow: 0 8px 30px -10px rgba(184, 244, 66, 0.55); }
 .i { width: 20px; height: 20px; flex: none; }
 
 /* ---------- Header ---------- */

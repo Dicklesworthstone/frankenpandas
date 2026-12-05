@@ -38,6 +38,48 @@ describe.skipIf(!have)("engine", () => {
     }
   });
 
+  test("the playground follows pandas' signatures and results", async () => {
+    const run = (code: string) => call("core", { op: "run", tables, ...parse(code, Object.keys(tables)) });
+    const values = (r: { values: { t: string }[] }) => r.values.map((c) => c.t);
+    // A missing value and skipna=False: NaN, as pandas returns.
+    expect((await run('df["units"].sum(skipna=False)')).value.t).toBe("nan");
+    // str.contains reads a regular expression by default.
+    expect(values(await run('df["product"].str.contains("^p")')).slice(0, 4)).toEqual(["False", "True", "False", "True"]);
+    // merge's second positional parameter is `how`; with no `on`, the shared columns are the keys.
+    const left = await run('df.merge(regions, "left")');
+    expect([left.cells.length, left.columns.at(-1)]).toEqual([12, "target"]);
+    // A list selection keeps a DataFrameGroupBy; a name gives a SeriesGroupBy.
+    expect((await run('df.groupby("region")[["units"]].sum()')).kind).toBe("frame");
+    expect((await run('df.groupby("region")["units"].sum()')).kind).toBe("series");
+    // size(): unnamed, its index named after the key.
+    const size = await run('df.groupby("region").size()');
+    expect([size.name, size.index_name]).toEqual([null, "region"]);
+    // Two keys give a MultiIndex, sent level by level.
+    const two = await run('df.groupby(["region", "product"])["units"].sum()');
+    expect([two.index_names, two.index_levels[0][0], two.index_levels[1][0]]).toEqual([["region", "product"], "east", "apple"]);
+    // Tiny floats in a table are printed in exponent form, not as 0.0.
+    expect(values(await run('df.eval("price * 0.0000001")'))[0]).toBe("5.000000e-08");
+    // df.plot() draws the numeric columns and skips the text ones.
+    expect((await run("df.plot()")).kind).toBe("svg");
+    // DataFrame.value_counts keeps the column's name on its index, even over one column.
+    expect((await run('df.value_counts(subset=["region"])')).index_name).toBe("region");
+    // pivot_table's optional arguments are this page's limit, not a pandas TypeError.
+    expect((await run('df.pivot_table(values="units", index="region")')).error).toContain("this page needs");
+  });
+
+  test("the playground refuses what it does not wire, and says which call raised", async () => {
+    const run = (code: string) => call("core", { op: "run", tables, ...parse(code, Object.keys(tables)) });
+    const unknown = await run("df.head(m=2)");
+    expect(unknown.ok).toBe(false);
+    expect(unknown.error).toContain("`m`");
+    expect((await run("df.head(2, 3)")).ok).toBe(false);
+    // A cross merge too large for the page is refused before it is built.
+    const big = await run('df.merge(df, how="cross").merge(df, how="cross").merge(df, how="cross")');
+    expect(big.error).toContain("20736 rows");
+    expect(big.trace.map((t: { to: string | null }) => t.to)).toEqual(["DataFrame", "DataFrame", null]);
+    expect((await run('df.groupby("nope").sum()')).error).toStartWith("KeyError");
+  });
+
   test("alignment presets run in both modes", async () => {
     for (const p of alignPresets) {
       for (const mode of ["strict", "hardened"]) {

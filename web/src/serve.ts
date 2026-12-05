@@ -10,7 +10,13 @@ Bun.serve({
   port,
   fetch(request) {
     const url = new URL(request.url);
-    let path = join(out, decodeURIComponent(url.pathname));
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(url.pathname);
+    } catch {
+      return new Response("bad path", { status: 400 });
+    }
+    let path = join(out, decoded);
     if (!path.startsWith(out)) return new Response("no", { status: 400 });
     if (existsSync(path) && statSync(path).isDirectory()) path = join(path, "index.html");
     if (!existsSync(path)) return new Response(Bun.file(join(out, "404.html")), { status: 404, headers: { "Content-Type": "text/html; charset=utf-8" } });

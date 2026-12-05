@@ -36,19 +36,29 @@ if (menu) {
   });
 }
 
+// Copy buttons. Each button's aria-label names what it copies, so the outcome is also announced
+// through one shared status region; each button has its own timer for putting its label back.
+const said = Object.assign(document.createElement("p"), { className: "sr" });
+said.setAttribute("role", "status");
+document.body.append(said);
+const timers = new WeakMap();
 document.addEventListener("click", async (e) => {
   const button = e.target.closest("[data-copy]");
   if (!button) return;
   const label = button.querySelector("span");
+  let ok = true;
   try {
     await navigator.clipboard.writeText(button.dataset.copy);
-    button.classList.add("done");
-    if (label) label.textContent = "Copied";
   } catch {
-    if (label) label.textContent = "Select and copy";
+    ok = false;
   }
-  setTimeout(() => {
+  button.classList.toggle("done", ok);
+  if (label) label.textContent = ok ? "Copied" : "Select and copy";
+  said.textContent = ok ? "Copied to the clipboard." : "The browser blocked copying; select the text and copy it.";
+  clearTimeout(timers.get(button));
+  timers.set(button, setTimeout(() => {
     button.classList.remove("done");
     if (label) label.textContent = "Copy";
-  }, 1800);
+    said.textContent = "";
+  }, 1800));
 });

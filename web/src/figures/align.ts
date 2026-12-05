@@ -36,6 +36,17 @@ type Op = (typeof OPS)[number]["value"];
 const MAX_ROWS = 8;
 
 const toLabel = (s: string): Label => (/^-?\d+$/.test(s.trim()) ? Number(s) : s.trim());
+
+// A typed value. Empty or "NaN" is missing on purpose; a comma works as the decimal point. Anything
+// else that is not a finite number is flagged, then treated as missing.
+function readValue(raw: string): { value: number | null; problem: string } {
+  const v = raw.trim();
+  if (v === "" || /^nan$/i.test(v)) return { value: null, problem: "" };
+  const n = Number(/^[-+]?\d*,\d+$/.test(v) ? v.replace(",", ".") : v);
+  if (Number.isNaN(n)) return { value: null, problem: "Not a number, so it is treated as missing (NaN)" };
+  if (!Number.isFinite(n)) return { value: null, problem: "This figure sends finite numbers only, so it is treated as missing (NaN)" };
+  return { value: n, problem: "" };
+}
 const short = (fp: string) => fp.replace(/^sha256:/, "").slice(0, 10) + "…";
 
 export default function align(el: HTMLElement) {
@@ -55,7 +66,8 @@ export default function align(el: HTMLElement) {
 
   const editA = h("div", { class: "side", "data-side": "a" });
   const editB = h("div", { class: "side", "data-side": "b" });
-  const result = h("div", { class: "side result", "aria-live": "polite" });
+  // The status line announces each result; the tables are not a live region.
+  const result = h("div", { class: "side result" });
   const plan = h("div", { class: "plan" });
   const ledger = h("div", { class: "ledger" });
   const line = h("p", { class: "status", role: "status" });
@@ -76,15 +88,14 @@ export default function align(el: HTMLElement) {
           side.index[i] = toLabel((e.target as HTMLInputElement).value);
           void run();
         } })),
-        h("td", {}, h("input", { class: "val", inputmode: "decimal", value: side.values[i] === null ? "" : String(side.values[i]), placeholder: "NaN", "aria-label": `${name}: value of row ${i + 1} (empty for missing)`, oninput: (e) => {
+        // No inputmode: the decimal keypad on phones has no minus sign.
+        h("td", {}, h("input", { class: "val", value: side.values[i] === null ? "" : String(side.values[i]), placeholder: "NaN", autocomplete: "off", "aria-label": `${name}: value of row ${i + 1} (empty for missing)`, oninput: (e) => {
           const input = e.target as HTMLInputElement;
-          const v = input.value.trim();
-          // Empty means missing on purpose; anything else that is not a number is flagged, then treated as missing.
-          const bad = v !== "" && Number.isNaN(Number(v));
-          if (bad) input.setAttribute("aria-invalid", "true");
+          const { value, problem } = readValue(input.value);
+          if (problem) input.setAttribute("aria-invalid", "true");
           else input.removeAttribute("aria-invalid");
-          input.title = bad ? "Not a number, so it is treated as missing (NaN)" : "";
-          side.values[i] = v === "" || bad ? null : Number(v);
+          input.title = problem;
+          side.values[i] = value;
           void run();
         } })),
         h("td", {}, h("button", { type: "button", class: "x", "aria-label": `Remove row ${i + 1} from ${name}`, disabled: side.index.length <= 1, onclick: () => {
@@ -130,8 +141,12 @@ export default function align(el: HTMLElement) {
 
   const run = latest(async () => {
     status(line, "Aligning…", "wait");
+    // The inputs as sent: the reply is drawn against these, even if a row changes meanwhile.
+    const a: Side = structuredClone(left);
+    const b: Side = structuredClone(right);
+    const sym = OPS.find((o) => o.value === op)!.sym;
     try {
-      const reply = await call<Reply>("core", { op: "align", operator: op, mode: "strict", left: { name: "a", ...left }, right: { name: "b", ...right } });
+      const reply = await call<Reply>("core", { op: "align", operator: op, mode: "strict", left: { name: "a", ...a }, right: { name: "b", ...b } });
       const d = reply.data;
       if (!reply.ok) {
         result.innerHTML = tableHtml({ kind: "error", text: reply.error ?? "error" });
@@ -140,16 +155,15 @@ export default function align(el: HTMLElement) {
         status(line, "FrankenPandas refused these inputs.", "err");
         return;
       }
-      const inA = new Set(left.index.map(String));
-      const inB = new Set(right.index.map(String));
-      const sym = OPS.find((o) => o.value === op)!.sym;
+      const inA = new Set(a.index.map(String));
+      const inB = new Set(b.index.map(String));
       if (d.result.kind === "series") {
         const marks = d.result.index.map((l) => (inA.has(l) && inB.has(l) ? "r-both" : inA.has(l) ? "r-left" : "r-right"));
         result.innerHTML = `<p class="side-name"><code>a ${sym} b</code><span>FrankenPandas' answer</span></p>` + tableHtml(d.result, { rowMarks: marks, label: `a ${sym} b` });
       } else {
         result.innerHTML = tableHtml(d.result, { label: `a ${sym} b` });
       }
-      drawPlan(d.plan, d.result.kind === "series" ? d.result.index : []);
+      drawPlan(d.plan, d.result.kind === "series" ? d.result.index : [], a, b);
       drawLedger(d.ledger);
       const missing = d.plan.left.filter((x) => x === null).length + d.plan.right.filter((x) => x === null).length;
       status(
@@ -162,10 +176,12 @@ export default function align(el: HTMLElement) {
     }
   });
 
-  function drawPlan(p: Reply["plan"], resultOrder: string[]) {
-    const cell = (pos: number | null, side: Side) =>
-      pos === null ? h("td", { class: "na" }, "NaN") : h("td", { class: side.values[pos] === null ? "na" : "n" }, side.values[pos] === null ? "NaN" : String(side.values[pos]), h("small", {}, `[${pos}]`));
-    const rows = p.union.map((label, i) => h("tr", {}, h("th", { scope: "row", class: "ix" }, label), cell(p.left[i]!, left), cell(p.right[i]!, right)));
+  function drawPlan(p: Reply["plan"], resultOrder: string[], a: Side, b: Side) {
+    const cell = (pos: number | null, side: Side) => {
+      const v = pos === null ? undefined : side.values[pos];
+      return pos === null ? h("td", { class: "na" }, "NaN") : h("td", { class: v == null ? "na" : "n" }, v == null ? "NaN" : String(v), h("small", {}, `[${pos}]`));
+    };
+    const rows = p.union.map((label, i) => h("tr", {}, h("th", { scope: "row", class: "ix" }, label), cell(p.left[i] ?? null, a), cell(p.right[i] ?? null, b)));
     const sorted = resultOrder.join("\u0000") !== p.union.join("\u0000");
     plan.replaceChildren(
       h("h3", {}, "The alignment plan"),

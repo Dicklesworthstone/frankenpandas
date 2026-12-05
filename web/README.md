@@ -20,8 +20,9 @@ bun run deploy   # build, then wrangler deploy
 
 - `engine/` is a small Rust crate, `fp-web`, that depends on `frankenpandas` and builds as a WASI
   command: it reads one JSON request on stdin and writes one JSON reply on stdout. `fp-core.wasm`
-  serves the playground, alignment, missing-data, replay and decision figures; `fp-io.wasm` adds the
-  format writers and readers and the SVG plots, and downloads only when the formats figure asks for it.
+  serves the playground (SVG plots included), alignment, missing-data, replay and decision figures;
+  `fp-io.wasm` adds the format writers and readers, and downloads only when the formats figure asks
+  for it.
 - `src/client/wasi.ts` is the WASI shim that runs those modules in the browser, and under Bun for
   the tests and for the hero answer the build computes ahead of time.
 - `src/figures/` holds one module per figure, each loaded when its figure nears the viewport.

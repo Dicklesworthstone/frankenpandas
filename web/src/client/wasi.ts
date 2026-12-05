@@ -92,14 +92,18 @@ export async function runCommand(module: WebAssembly.Module, stdin: string): Pro
   memory = instance.exports.memory as WebAssembly.Memory;
   let code = 0;
   const start = performance.now();
+  const text = (parts: Uint8Array[]) => new TextDecoder().decode(concat(parts));
   try {
     (instance.exports._start as () => void)();
   } catch (e) {
     if (e instanceof Exit) code = e.code;
-    else throw e;
+    else {
+      // A trap: a Rust panic aborts with `unreachable` after writing its message to stderr.
+      const said = text(err).trim();
+      throw said ? Error(`${said} (${e instanceof Error ? e.message : e})`, { cause: e }) : e;
+    }
   }
   const ms = performance.now() - start;
-  const text = (parts: Uint8Array[]) => new TextDecoder().decode(concat(parts));
   return { code, stdout: text(out), stderr: text(err), ms };
 }
 

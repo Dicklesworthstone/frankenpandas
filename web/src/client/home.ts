@@ -54,6 +54,64 @@ if (reduced) {
   for (const el of document.querySelectorAll(".reveal")) seen.observe(el);
 }
 
+// In-page links. Figures mount, and grow, as a jump scrolls past them, which moves every chapter
+// below; a smooth scroll aims at where its target was when it began. So after a jump (or a page
+// opened at a #chapter), the target is aimed at again whenever the page's height changes, for a
+// few seconds or until the reader scrolls, taps or presses a key.
+let pinned: { el: HTMLElement; until: number } | null = null;
+let settling = 0;
+function pin(hash: string) {
+  let id = "";
+  try {
+    id = decodeURIComponent(hash.slice(1));
+  } catch {
+    return; // A malformed escape in the URL; the browser will not have found a target either.
+  }
+  const el = id ? document.getElementById(id) : null;
+  pinned = el ? { el, until: performance.now() + 4000 } : null;
+  if (pinned && !settling) settling = window.setInterval(settle, 250);
+}
+// WebKit can cut a smooth scroll short when the page grows under it, and then no resize follows to
+// aim again. So once the scrolling has stopped, a target that is not where its scroll margin puts
+// it is aimed at once more.
+let lastY = -1;
+function settle() {
+  if (pinned && performance.now() > pinned.until) pinned = null;
+  if (!pinned) {
+    clearInterval(settling);
+    settling = 0;
+    lastY = -1;
+    return;
+  }
+  if (scrollY !== lastY) {
+    lastY = scrollY;
+    return;
+  }
+  const root = document.documentElement;
+  const want = parseFloat(getComputedStyle(root).scrollPaddingTop) + parseFloat(getComputedStyle(pinned.el).scrollMarginTop) || 0;
+  const top = pinned.el.getBoundingClientRect().top;
+  // A target the page cannot scroll any further toward (near its top or its end) stays put.
+  const blocked = top > want ? innerHeight + scrollY >= root.scrollHeight - 1 : scrollY <= 0;
+  if (Math.abs(top - want) > 2 && !blocked) pinned.el.scrollIntoView({ block: "start" });
+}
+// The reader taking over ends the pin. A link's own pointerdown or keydown comes before its
+// click, so the click below pins again.
+for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+  addEventListener(type, () => (pinned = null), { capture: true, passive: true });
+}
+// Any link to a place on this page counts, "#start" or "/#start".
+document.addEventListener("click", (e) => {
+  const a = (e.target as Element).closest?.<HTMLAnchorElement>("a[href*='#']");
+  const here = a && a.origin === location.origin && a.pathname === location.pathname && a.search === location.search;
+  if (here && a.hash && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) pin(a.hash);
+});
+if (location.hash) pin(location.hash);
+new ResizeObserver(() => {
+  if (!pinned) return;
+  if (performance.now() > pinned.until) pinned = null;
+  else pinned.el.scrollIntoView({ block: "start" });
+}).observe(document.body);
+
 // The chapter in the middle of the viewport is the current one.
 const links = new Map<string, HTMLAnchorElement>();
 for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-spy]")) links.set(a.dataset.spy!, a);

@@ -7,26 +7,28 @@ export interface Cell {
   na: boolean;
   k: string;
 }
-export interface FrameOut {
-  kind: "frame";
+interface Rows {
   index: string[];
   index_name?: string | null;
+  /** A MultiIndex: each level's labels, outermost first, and the level names. */
+  index_levels?: string[][];
+  index_names?: (string | null)[];
+}
+export interface FrameOut extends Rows {
+  kind: "frame";
   columns: string[];
   dtypes?: string[];
   cells: (Cell | null)[][];
 }
-export interface SeriesOut {
+export interface SeriesOut extends Rows {
   kind: "series";
   name?: string | null;
-  index: string[];
-  index_name?: string | null;
   dtype?: string;
   values: Cell[];
 }
 export interface ScalarOut {
   kind: "scalar";
   value: Cell;
-  text?: string;
 }
 export type Out = FrameOut | SeriesOut | ScalarOut | { kind: "svg"; svg: string } | { kind: "error"; text: string } | { kind: "none" };
 
@@ -53,8 +55,29 @@ export interface TableOpts {
 // The index column's header: pandas prints the index name there, or nothing.
 const corner = (name: string | null | undefined) => `<th class="ix" scope="col">${name ? esc(name) : '<span class="sr">index</span>'}</th>`;
 
+// The index headers, one per level.
+function corners(out: Rows) {
+  const levels = out.index_levels;
+  return levels?.length ? levels.map((_, l) => corner(out.index_names?.[l])).join("") : corner(out.index_name);
+}
+
+// Row r's index cells. In a MultiIndex, pandas leaves an outer label blank where it repeats the row
+// above; it stays in the markup for screen readers.
+function labelCells(out: Rows, r: number) {
+  const levels = out.index_levels;
+  if (!levels?.length) return `<th class="ix" scope="row">${esc(out.index[r] ?? "")}</th>`;
+  return levels
+    .map((level, l) => {
+      const text = esc(level[r] ?? "");
+      const repeat = l < levels.length - 1 && r > 0 && levels.slice(0, l + 1).every((x) => x[r] === x[r - 1]);
+      return `<th class="ix" scope="row">${repeat ? `<span class="sr">${text}</span>` : text}</th>`;
+    })
+    .join("");
+}
+
 export function tableHtml(out: Out, opts: TableOpts = {}): string {
-  if (out.kind === "error") return `<div class="out-error" role="status">${esc(out.text ?? "")}</div>`;
+  // Not a live region: each figure's status line announces the outcome.
+  if (out.kind === "error") return `<div class="out-error">${esc(out.text ?? "")}</div>`;
   if (out.kind === "none") return `<div class="out-none">no value</div>`;
   if (out.kind === "svg") return `<div class="out-svg">${out.svg}</div>`;
   if (out.kind === "scalar") return `<div class="out-scalar"><span${out.value.na ? ' class="na"' : ""}>${esc(out.value.t)}</span><small>${esc(out.value.k)}</small></div>`;
@@ -66,16 +89,16 @@ export function tableHtml(out: Out, opts: TableOpts = {}): string {
   let shape: string;
   if (out.kind === "frame") {
     rows = out.cells.length;
-    head = `<tr>${corner(out.index_name)}${out.columns.map((c, i) => `<th scope="col">${esc(c)}${out.dtypes?.[i] ? `<small>${esc(out.dtypes[i]!)}</small>` : ""}</th>`).join("")}</tr>`;
+    head = `<tr>${corners(out)}${out.columns.map((c, i) => `<th scope="col">${esc(c)}${out.dtypes?.[i] ? `<small>${esc(out.dtypes[i]!)}</small>` : ""}</th>`).join("")}</tr>`;
     out.cells.slice(0, max).forEach((row, r) => {
-      body += tr(r, `<th class="ix" scope="row">${esc(out.index[r] ?? "")}</th>${row.map((c, j) => td(c, opts.marks?.[r]?.[j])).join("")}`);
+      body += tr(r, `${labelCells(out, r)}${row.map((c, j) => td(c, opts.marks?.[r]?.[j])).join("")}`);
     });
     shape = `${rows} row${rows === 1 ? "" : "s"} × ${out.columns.length} column${out.columns.length === 1 ? "" : "s"}`;
   } else {
     rows = out.values.length;
-    head = `<tr>${corner(out.index_name)}<th scope="col">${esc(out.name ?? "") || '<span class="sr">values</span>'}${out.dtype ? `<small>${esc(out.dtype)}</small>` : ""}</th></tr>`;
+    head = `<tr>${corners(out)}<th scope="col">${esc(out.name ?? "") || '<span class="sr">values</span>'}${out.dtype ? `<small>${esc(out.dtype)}</small>` : ""}</th></tr>`;
     out.values.slice(0, max).forEach((c, r) => {
-      body += tr(r, `<th class="ix" scope="row">${esc(out.index[r] ?? "")}</th>${td(c, opts.marks?.[r]?.[0])}`);
+      body += tr(r, `${labelCells(out, r)}${td(c, opts.marks?.[r]?.[0])}`);
     });
     shape = `Series · ${rows} row${rows === 1 ? "" : "s"}${out.dtype ? ` · ${out.dtype}` : ""}`;
   }

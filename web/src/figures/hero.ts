@@ -4,7 +4,7 @@ import { call, engines, kb } from "../client/engine";
 import { heroExamples, tables } from "../samples";
 import { parse } from "./_parse";
 import { tableHtml, type Out } from "./_table";
-import { highlight, latest, ms } from "./lib";
+import { handToPlayground, highlight, latest, ms } from "./lib";
 
 export default function hero(el: HTMLElement) {
   const root = el.closest(".hero") ?? document;
@@ -21,7 +21,7 @@ export default function hero(el: HTMLElement) {
   edit.className = "nb-edit";
   edit.href = "#run";
   edit.textContent = "Edit this line in the playground";
-  edit.addEventListener("click", () => document.dispatchEvent(new CustomEvent("fp:play", { detail: codeEl.textContent })));
+  edit.addEventListener("click", () => handToPlayground(heroExamples[current]!.code));
   foot.after(edit);
 
   let current = 0;
@@ -33,7 +33,7 @@ export default function hero(el: HTMLElement) {
     try {
       const reply = await call<Out & { ok: boolean; error?: string }>("core", { op: "run", tables, ...parse(example.code, Object.keys(tables)) });
       if (i !== current) return;
-      result.innerHTML = reply.ok ? tableHtml(reply.data, { maxRows: 12, label: "Notebook cell output" }) :tableHtml({ kind: "error", text: reply.error ?? "error" });
+      result.innerHTML = reply.ok ? tableHtml(reply.data, { maxRows: 12, label: "Notebook cell output" }) : tableHtml({ kind: "error", text: reply.error ?? "error" });
       metric("ms").textContent = ms(reply.ms);
       metric("where").textContent = "in this tab";
       foot.textContent = `Computed in your browser by the FrankenPandas crates compiled to WebAssembly, in ${ms(reply.ms)} including parsing the CSV. Nothing was sent to a server.`;
@@ -48,6 +48,9 @@ export default function hero(el: HTMLElement) {
     b.addEventListener("click", () => {
       current = Number(b.dataset.preset);
       for (const p of presets) p.setAttribute("aria-pressed", String(p === b));
+      // Shown at once, though the run may wait for one in flight: the line on screen is the line
+      // "Edit this line" hands over.
+      codeEl.innerHTML = highlight(heroExamples[current]!.code);
       void run(current);
     });
   }

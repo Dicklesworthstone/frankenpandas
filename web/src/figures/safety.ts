@@ -50,9 +50,17 @@ const argmin = (e: Record<Action, number>): Action => {
   if (e.reject < e[best]) best = "reject";
   return best;
 };
-const fmt = (x: number, d = 3) => (Math.abs(x) >= 100 ? x.toFixed(1) : x.toFixed(d));
+// Numbers as the figure prints them, with a true minus sign to match the equation's operators.
+const minus = (s: string) => s.replace(/^-/, "−");
+const num = (x: number, d: number) => minus(x.toFixed(d));
+const fmt = (x: number, d = 3) => num(x, Math.abs(x) >= 100 ? 1 : d);
 const rowsFromSlider = (v: number) => Math.round(10 ** v);
-const human = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${+(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(n));
+// 250k, 1.5M; the unit is chosen after rounding, so 999,600 reads 1M rather than 1000k.
+function human(n: number) {
+  const unit = (v: number, suffix: string) => `${+v.toFixed(v >= 10 ? 0 : 1)}${suffix}`;
+  return n >= 999_500 ? unit(n / 1e6, "M") : n >= 1000 ? unit(n / 1e3, "k") : String(n);
+}
+const exact = (n: number) => n.toLocaleString("en-US");
 
 export default function safety(el: HTMLElement) {
   let scenario: "join" | "unknown" = "join";
@@ -70,7 +78,8 @@ export default function safety(el: HTMLElement) {
 
   const math = h("div", { class: "dec-math" });
   const plot = h("div", { class: "dec-plot" });
-  const verdict = h("div", { class: "dec-verdict", "aria-live": "polite" });
+  // Not a live region: it changes on every slider step. The status line names the action.
+  const verdict = h("div", { class: "dec-verdict" });
   const line = h("p", { class: "status", role: "status" });
 
   el.append(
@@ -107,11 +116,16 @@ export default function safety(el: HTMLElement) {
     return { prior: JOIN.prior, loss: JOIN.loss, terms: over ? JOIN.over : JOIN.within, over };
   }
 
+  // Counts updates, so an engine reply for inputs that have since changed is not drawn.
+  let version = 0;
   function update() {
-    sliders.hidden = scenario !== "join";
-    capBox.hidden = mode !== "hardened";
+    version++;
+    // Only hardened mode has a cap, so only there does the row estimate change the decision.
+    sliders.hidden = scenario !== "join" || mode !== "hardened";
     rowsOut.textContent = human(rows);
     capOut.textContent = human(cap);
+    rowsIn.setAttribute("aria-valuetext", `${exact(rows)} rows`);
+    capIn.setAttribute("aria-valuetext", `${exact(cap)} rows`);
     const { prior, loss, terms, over } = setup();
     const llr = terms.reduce((a, t) => a + (t.c - t.i), 0);
     const logOdds = Math.log(prior / (1 - prior)) + llr;
@@ -125,11 +139,11 @@ export default function safety(el: HTMLElement) {
       override = "Strict mode rejects any unrecognized option, whatever the arithmetic says.";
     } else if (scenario === "join" && mode === "hardened" && over) {
       action = "repair";
-      override = `Hardened mode admits a join over its cap as repair, so it runs and is recorded (${human(rows)} rows > cap ${human(cap)}).`;
+      override = `Hardened mode admits a join over its cap as repair, so it runs and is recorded (${exact(rows)} rows, over the cap of ${exact(cap)}).`;
     }
     const note =
       scenario === "join" && mode === "strict"
-        ? "Strict mode has no row cap. It runs this calculation when a ledger is attached, as here; without a ledger it admits the join directly."
+        ? "Strict mode has no row cap, so the size of the join does not enter the decision. It runs this calculation when a ledger is attached, as here; without a ledger it admits the join directly."
         : scenario === "join" && !over
           ? "Within the cap, repair still has the lowest expected loss: allow wins only above a posterior of 0.988. The join runs either way; only reject would stop it."
           : "";
@@ -140,12 +154,12 @@ export default function safety(el: HTMLElement) {
         "table",
         { class: "terms" },
         h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "term"), h("th", { scope: "col" }, "ln P(e | ok)"), h("th", { scope: "col" }, "ln P(e | not ok)"), h("th", { scope: "col" }, "log ratio"))),
-        h("tbody", {}, ...terms.map((t) => h("tr", {}, h("td", {}, h("code", {}, t.name)), h("td", { class: "n" }, t.c.toFixed(1)), h("td", { class: "n" }, t.i.toFixed(1)), h("td", { class: `n ${t.c - t.i < 0 ? "neg" : "pos"}` }, (t.c - t.i > 0 ? "+" : "") + (t.c - t.i).toFixed(1))))),
+        h("tbody", {}, ...terms.map((t) => h("tr", {}, h("td", {}, h("code", {}, t.name)), h("td", { class: "n" }, num(t.c, 1)), h("td", { class: "n" }, num(t.i, 1)), h("td", { class: `n ${t.c - t.i < 0 ? "neg" : "pos"}` }, (t.c - t.i > 0 ? "+" : "") + num(t.c - t.i, 1))))),
       ),
       h(
         "p",
         { class: "eq" },
-        h("span", {}, `log-odds = ln(${prior} / ${+(1 - prior).toFixed(2)}) ${llr >= 0 ? "+" : "−"} ${Math.abs(llr).toFixed(1)} = ${logOdds.toFixed(3)}`),
+        h("span", {}, `log-odds = ln(${prior} / ${+(1 - prior).toFixed(2)}) ${llr >= 0 ? "+" : "−"} ${Math.abs(llr).toFixed(1)} = ${num(logOdds, 3)}`),
         h("span", {}, "P(ok | evidence) = ", h("b", {}, p < 0.01 ? p.toFixed(5) : p.toFixed(4))),
       ),
       h(
@@ -161,7 +175,7 @@ export default function safety(el: HTMLElement) {
       override ? h("p", { class: "muted" }, override) : "",
       note ? h("p", { class: "muted" }, note) : "",
     );
-    void confirm(action);
+    void confirm(action, version);
   }
 
   function drawPlot(loss: Loss, p: number, best: Action) {
@@ -210,7 +224,7 @@ export default function safety(el: HTMLElement) {
     );
   }
 
-  const confirm = latest(async (want: Action) => {
+  const confirm = latest(async (want: Action, asked: number) => {
     try {
       const reply = await call<{ action: Action; ledger: { cards: string[] } }>("core", {
         op: "decide",
@@ -222,6 +236,7 @@ export default function safety(el: HTMLElement) {
         detail: "engine='calamine'",
       });
       if (!reply.ok) throw Error(reply.error);
+      if (asked !== version) return;
       const got = reply.data.action;
       status(line, got === want ? `fp-runtime, run in this tab, returned ${got}; the record it wrote is below.` : `fp-runtime returned ${got}, which differs from the arithmetic above.`, got === want ? "ok" : "err");
       const card = reply.data.ledger.cards[0];

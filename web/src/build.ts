@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { dirname, join, resolve } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 import { runCommand } from "./client/wasi";
+import { facts } from "./facts";
 import { parse } from "./figures/_parse";
 import { tableHtml } from "./figures/_table";
 import { chapters, home, homeNav } from "./home";
@@ -92,6 +93,7 @@ const bundle = await Bun.build({
   define: {
     FP_ENGINES: JSON.stringify(engines),
     FP_PACKETS: JSON.stringify(packetsUrl),
+    FP_PANDAS: JSON.stringify(facts.pandas),
   },
 });
 if (!bundle.success) throw new AggregateError(bundle.logs, "The figures did not bundle");

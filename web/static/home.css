@@ -100,8 +100,11 @@
 .seg button[aria-checked="true"] { background: rgba(178, 170, 255, 0.16); color: var(--text); box-shadow: 0 0 0 1px rgba(178, 170, 255, 0.22) inset; }
 
 /* ---------- Sections ---------- */
-.why, .chapter { padding: clamp(72px, 10vw, 140px) 0 0; }
-.chapter { scroll-margin-top: 70px; }
+.why, .chapter { --pad: clamp(72px, 10vw, 140px); padding: var(--pad) 0 0; }
+/* A jump to a chapter takes back its top padding, which html's scroll-padding-top (room for the
+   header) would otherwise add to: the heading lands just under the header at every width, and
+   none of the chapter before shows. */
+.chapter { scroll-margin-top: calc(20px - var(--pad)); }
 .ch-head { margin-bottom: clamp(28px, 4vw, 44px); }
 .ch-head .lede { margin: 20px 0 0; }
 .aside { margin: 22px 0 0; max-width: 78ch; color: var(--dim); font-size: 15px; }
@@ -208,6 +211,9 @@
 .trace li span { color: var(--dim); }
 .trace li + li::before { content: "→"; margin: 0 4px 0 -2px; color: var(--dim); }
 .trace .t-start code { color: var(--text); }
+.trace .t-err { border-color: rgba(255, 90, 168, 0.45); }
+.trace .t-err code, .trace .t-err span { color: var(--pink); }
+.play-out .caret { margin: 8px 0 0; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--line); background: rgba(178, 170, 255, 0.04); color: var(--text); font: 500 13.5px/1.6 var(--mono); white-space: pre; overflow-x: auto; }
 .play-out { margin-top: 12px; transition: opacity 0.3s; }
 /* Notebook-style output: as wide as its columns, not stretched across the figure. */
 .play-out .tbl, .data .tbl { width: fit-content; min-width: min(100%, 420px); }

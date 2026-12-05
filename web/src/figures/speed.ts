@@ -12,7 +12,13 @@ const notes: Record<string, string> = {
   df_transpose_full_materialize_positional: "The positional variant of the full transpose, with the same structural cost.",
 };
 
-const us = (x: number | null) => (x === null ? "–" : x >= 1000 ? `${(x / 1000).toFixed(x >= 10000 ? 0 : 1)} ms` : `${x >= 10 ? x.toFixed(0) : x.toFixed(2)} µs`);
+// A median in microseconds; the unit and decimals are chosen after rounding (999.6 µs reads 1.0 ms).
+function us(x: number | null) {
+  if (x === null) return "–";
+  if (x >= 999.5) return x >= 9950 ? `${Math.round(x / 1000)} ms` : `${(x / 1000).toFixed(1)} ms`;
+  return x >= 9.995 ? `${Math.round(x)} µs` : `${x.toFixed(2)} µs`;
+}
+const threads = (n: number | null) => (n === null ? "an unrecorded number of threads" : `${n} thread${n === 1 ? "" : "s"}`);
 
 export default function speed(el: HTMLElement) {
   const wrap = el.querySelector<HTMLElement>("[data-chart]")!;
@@ -36,8 +42,14 @@ export default function speed(el: HTMLElement) {
     "all",
     (v) => {
       only1v1 = v === "1v1";
-      if (selected !== null && only1v1 && !sameThread(B.lanes[selected]!)) selected = null;
+      // A selected lane the filter hides gives way to the shown lane with the nearest ratio, so the
+      // details panel never describes a lane that is not on the chart.
+      if (selected !== null && only1v1 && !sameThread(B.lanes[selected]!)) {
+        const r = Math.log(B.lanes[selected]!.ratio);
+        selected = shownOrder().reduce<number | null>((best, i) => (best === null || Math.abs(Math.log(B.lanes[i]!.ratio) - r) < Math.abs(Math.log(B.lanes[best]!.ratio) - r) ? i : best), null);
+      }
       draw();
+      if (selected === null) detail.replaceChildren(h("p", { class: "muted" }, "Select a dot to see a lane's timings and confidence interval."));
     },
   );
   const legend = h(
@@ -72,20 +84,19 @@ export default function speed(el: HTMLElement) {
 
   function showDetail(l: Lane) {
     const [lo, hi] = l.ci;
-    const threads = l.fp_threads === l.pd_threads ? `both on ${l.fp_threads} thread${l.fp_threads === 1 ? "" : "s"}` : `FrankenPandas on ${l.fp_threads} threads, pandas on ${l.pd_threads}`;
+    const used = l.fp_threads === l.pd_threads ? `both on ${threads(l.fp_threads)}` : `FrankenPandas on ${threads(l.fp_threads)}, pandas on ${threads(l.pd_threads)}`;
     const order = shownOrder();
     const at = order.indexOf(B.lanes.indexOf(l));
     const stepper = (by: number, text: string, aria: string) => {
       const b = h("button", { class: "chip", type: "button", "aria-label": aria, "data-step": String(by) }, text) as HTMLButtonElement;
       b.disabled = by < 0 ? at <= 0 : at >= order.length - 1;
-      // The panel is redrawn on every step; keep focus on the same button.
-      b.addEventListener("click", () => {
-        step(by);
-        const again = detail.querySelector<HTMLButtonElement>(`[data-step="${by}"]`);
-        (again && !again.disabled ? again : detail.querySelector<HTMLButtonElement>(`[data-step="${-by}"]`))?.focus();
-      });
+      b.addEventListener("click", () => step(by));
       return b;
     };
+    // The panel is rebuilt on every step and redraw; a stepper that had focus gets it back (or the
+    // other one, if this one is now at the end).
+    const active = document.activeElement;
+    const had = active instanceof HTMLElement && detail.contains(active) ? Number(active.dataset.step) || 0 : 0;
     const prev = stepper(-1, "← slower", "Show the next slower lane");
     const next = stepper(1, "faster →", "Show the next faster lane");
     detail.replaceChildren(
@@ -98,13 +109,18 @@ export default function speed(el: HTMLElement) {
         h("div", {}, h("dt", {}, "pandas, median"), h("dd", {}, us(l.pd_us))),
         h("div", {}, h("dt", {}, "FrankenPandas, median"), h("dd", {}, us(l.fp_us))),
         h("div", {}, h("dt", {}, "95% interval of the ratio"), h("dd", {}, lo && hi ? `${fmtRatio(lo)} to ${fmtRatio(hi)}` : "–")),
-        h("div", {}, h("dt", {}, "threads"), h("dd", {}, threads)),
+        h("div", {}, h("dt", {}, "threads"), h("dd", {}, used)),
         h("div", {}, h("dt", {}, "measured"), h("dd", {}, l.measured + (l.stale ? " · on an older binary; due for a re-measure" : ""))),
       ),
       notes[l.workload] ? h("p", { class: "ld-note" }, notes[l.workload]!) : "",
       l.workload === "floor" && l.size === "100" ? h("p", { class: "ld-note" }, "At 100 rows this lane mostly measures pandas' fixed cost per call.") : "",
     );
+    if (had) (by(had) ?? by(-had))?.focus();
   }
+  const by = (n: number) => {
+    const b = detail.querySelector<HTMLButtonElement>(`[data-step="${n}"]`);
+    return b && !b.disabled ? b : null;
+  };
 
   function wire() {
     const svg = wrap.querySelector("svg")!;
@@ -126,7 +142,9 @@ export default function speed(el: HTMLElement) {
   }
 
   wrap.tabIndex = 0;
-  wrap.setAttribute("aria-label", "Benchmark chart. Use the left and right arrow keys to step through lanes from slowest to fastest.");
+  // A named group: aria-label is not allowed on a div with no role.
+  wrap.setAttribute("role", "group");
+  wrap.setAttribute("aria-label", "Benchmark chart. Use the left and right arrow keys to step through lanes from slowest to fastest, Home and End for the ends.");
   wrap.addEventListener("keydown", (e) => {
     if (e.key === "Home" || e.key === "End") {
       e.preventDefault();

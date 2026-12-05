@@ -35,8 +35,12 @@ const MAX = Math.log10(800);
 const xOf = (g: Layout) => (r: number) => g.LEFT + ((Math.log10(r) - MIN) / (MAX - MIN)) * (g.W - g.LEFT - g.RIGHT);
 
 export const sameThread = (l: Lane) => l.fp_threads === 1 && l.pd_threads === 1;
-export const fmtRatio = (r: number) => (r >= 100 ? r.toFixed(0) : r >= 10 ? r.toFixed(1) : r >= 1 ? r.toFixed(2) : r.toFixed(3)) + "×";
-export const label = (c: string) => c.replace("_", " ");
+/** A ratio with three significant figures, the decimals chosen after rounding (9.996 reads 10.0×). */
+export function fmtRatio(r: number) {
+  for (const [min, d] of [[100, 0], [10, 1], [1, 2]] as const) if (Number(r.toFixed(d)) >= min) return `${r.toFixed(d)}×`;
+  return `${r.toFixed(3)}×`;
+}
+export const label = (c: string) => c.replaceAll("_", " ");
 
 function geomean(xs: number[]) {
   return xs.length ? Math.exp(xs.reduce((a, b) => a + Math.log(b), 0) / xs.length) : null;

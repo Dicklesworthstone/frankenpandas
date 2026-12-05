@@ -1,8 +1,5 @@
-// Shared by the figures: a small element builder, engine output as a table, a highlighter for one
-// line of pandas, a segmented control, and a status line.
-import { tableHtml, type Out, type TableOpts } from "./_table";
-
-export type { Cell, FrameOut, Out, ScalarOut, SeriesOut } from "./_table";
+// Shared by the figures: a small element builder, a timing format, a highlighter for one line of
+// pandas, a segmented control, a status line, a one-at-a-time runner, and the hero's handoff.
 
 type Child = Node | string | number | null | undefined | false;
 type Attrs = Record<string, string | number | boolean | null | undefined | ((e: Event) => void)>;
@@ -31,14 +28,25 @@ export function s<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<st
 // Browsers coarsen their clocks: to 5 to 20 µs on a cross-origin-isolated page (this site sends the
 // headers for it), to 100 µs otherwise. A reading below one tick is reported as such, not as a number.
 const tick = typeof crossOriginIsolated !== "undefined" && !crossOriginIsolated ? 0.1 : 0.02;
-export const ms = (x: number) =>
-  x < tick ? `under ${tick >= 0.1 ? "0.1 ms" : "20 µs"}` : x < 1 ? `${Math.round(x * 1000)} µs` : x < 10 ? `${x.toFixed(1)} ms` : `${Math.round(x)} ms`;
+export function ms(x: number) {
+  if (x < tick) return `under ${tick >= 0.1 ? "0.1 ms" : "20 µs"}`;
+  // Rounded before the unit is chosen, so 0.9996 reads 1.0 ms, not 1000 µs.
+  const us = Math.round(x * 1000);
+  if (us < 1000) return `${us} µs`;
+  return x < 9.95 ? `${x.toFixed(1)} ms` : `${Math.round(x)} ms`;
+}
 
-/** Engine output as a table element (see _table.ts). */
-export function table(out: Out, opts: TableOpts = {}): HTMLElement {
-  const holder = document.createElement("div");
-  holder.innerHTML = tableHtml(out, opts);
-  return holder.firstElementChild as HTMLElement;
+// A line the hero hands to the playground. Kept until the playground takes it, since the
+// playground mounts only when it nears the viewport.
+let handoff: string | null = null;
+export function handToPlayground(code: string) {
+  handoff = code;
+  document.dispatchEvent(new CustomEvent("fp:play"));
+}
+export function takeHandoff() {
+  const code = handoff;
+  handoff = null;
+  return code;
 }
 
 /** One line of pandas, highlighted: strings, numbers, keywords, keyword arguments, method names. */
@@ -94,7 +102,11 @@ export function status(el: HTMLElement, text: string, kind: "wait" | "ok" | "err
   el.dataset.kind = kind;
 }
 
-/** Runs `f`, keeping at most one call in flight; a call made meanwhile replaces any queued one. */
+/**
+ * Runs `f`, keeping at most one call in flight; a call made meanwhile replaces any queued one, so
+ * the last request always runs and replies arrive in order. `f` reports its own errors; one it
+ * lets through is logged here rather than left as an unhandled rejection.
+ */
 export function latest<A extends unknown[]>(f: (...a: A) => Promise<void>) {
   let running = false;
   let queued: A | null = null;
@@ -106,6 +118,8 @@ export function latest<A extends unknown[]>(f: (...a: A) => Promise<void>) {
     running = true;
     try {
       await f(...a);
+    } catch (e) {
+      console.error(e);
     } finally {
       running = false;
       if (queued) {

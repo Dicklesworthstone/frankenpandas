@@ -1,6 +1,7 @@
-// The two engines (engine/build.sh): `core` runs the playground, alignment, missing values, packet
-// replay and runtime decisions; `io` adds every file format and the SVG plots, and is fetched only
-// when the formats figure asks for it. Each is compiled once; each request gets a fresh instance.
+// The two engines (engine/build.sh): `core` runs the playground (SVG plots included), alignment,
+// missing values, packet replay and runtime decisions; `io` adds every file format, and is fetched
+// only when the formats figure asks for it. Each is compiled once; each request gets a fresh
+// instance.
 import { runCommand } from "./wasi";
 
 declare const FP_ENGINES: Record<Engine, { url: string; bytes: number; compressed: number }>;
