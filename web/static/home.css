@@ -71,7 +71,7 @@
 .live-run { display: flex; align-items: center; gap: 10px; min-height: 1.5em; margin: 22px 0 0; font: 500 13.5px/1.5 var(--mono); color: var(--lime); transition: opacity 0.9s var(--ease); }
 /* Its space is kept while it waits, so the hero does not move when it appears. */
 .live-run[hidden] { display: flex; visibility: hidden; opacity: 0; }
-.live-run .pulse { animation: pulse 2.4s var(--ease) infinite; --tone: var(--lime); }
+.live-run .pulse { --tone: var(--lime); }
 .map-tip[hidden] { display: none; }
 .map-tip {
   position: absolute;
@@ -584,9 +584,20 @@ html:not(.js) .jobs-list { display: none; }
   white-space: nowrap;
   color: var(--tone);
 }
-.pulse { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 0 var(--tone); }
-.fig.live .pulse { animation: pulse 2.4s var(--ease) infinite; }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone) 70%, transparent); } 70%, 100% { box-shadow: 0 0 0 9px transparent; } }
+.pulse { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--tone); }
+/* A live dot sends out a ring: a disk of its own colour, 9px wider than the dot all round, that
+   grows from the dot's size and fades. Only transform and opacity move, so the compositor runs it
+   and nothing repaints. */
+.fig.live .pulse, .live-run .pulse { position: relative; }
+.fig.live .pulse::after, .live-run .pulse::after { content: ""; position: absolute; inset: -9px; border-radius: 50%; background: var(--tone); opacity: 0; animation: pulse 2.4s var(--ease) infinite; }
+@keyframes pulse { 0% { transform: scale(0.28); opacity: 0.7; } 70%, 100% { transform: scale(1); opacity: 0; } }
+/* While a transform animates, Chrome does not know the ring's bounds, so it takes everything painted
+   after it as overlapping and gives whole chapters layers of their own. A clip 10px outside the
+   badge or line, which the ring never reaches, keeps that to the ring. Only where the margin is
+   supported: a clip at the box itself would cut the hero's ring. */
+@supports (overflow-clip-margin: 10px) { .fig.live .fig-badge, .live-run { overflow: clip; overflow-clip-margin: 10px; } }
+/* With reduced motion the ring is not shown, as before: the dot alone. */
+@media (prefers-reduced-motion: reduce) { .fig.live .pulse::after, .live-run .pulse::after { animation: none; } }
 .fig-note, .fig-error { margin: 0; color: var(--muted); }
 .fig-error { color: var(--pink); margin-top: 12px; }
 .fig-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 18px; }
