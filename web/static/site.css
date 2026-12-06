@@ -296,6 +296,13 @@ code.h { font-size: 0.82em; padding: 0.02em 0.22em; border-radius: 10px; letter-
 .menu nav .btn { margin-top: 6px; }
 .progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; pointer-events: none; }
 .progress i { display: block; height: 100%; width: 100%; transform-origin: 0 50%; transform: scaleX(var(--p, 0)); background: linear-gradient(90deg, var(--lime), var(--sky), var(--pink)); }
+/* Where animations can follow the page's scroll, site.js adds .timed and the bar fills from the
+   scroll position itself, on the compositor; elsewhere site.js sets --p on each scroll frame. Both
+   fill modes hold it empty above the top and full past the end, as when overscrolled. */
+@keyframes progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@supports (animation-timeline: scroll(root)) {
+  .progress.timed i { animation: progress auto linear both; animation-timeline: scroll(root block); }
+}
 
 @media (max-width: 1320px) {
   .chapters { display: none; }
