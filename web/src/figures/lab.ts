@@ -1,50 +1,17 @@
 // Real data through the real engine: Palmer Penguins, FrankenPandas' own benchmark lanes, or a CSV
 // the reader drops in, each with one-line analyses. Picking one runs it on the FrankenPandas crates
 // compiled to WebAssembly and shows the table, or the SVG plot FrankenPandas draws, with what to
-// notice in it. A reader's file is read in the tab, in the worker, and goes nowhere else.
+// notice in it. A reader's file is read in the tab, in the worker, and goes nowhere else. The build
+// drew the lab with its first analysis answered (_lab.ts); this wires it, and asks the engine again
+// for the timing.
 import { call, kb } from "../client/engine";
-import { labDatasets, type Recipe } from "../samples";
+import type { Recipe } from "../samples";
+import { builtIn, countRows, labCodeHtml, labLine, labListHtml, labMetaHtml, labOut, labRequest, labResultHtml, LIMIT, MINE, type LabReply, type LabSet } from "./_lab";
 import { parse } from "./_parse";
-import { tableHtml, type Out } from "./_table";
-import { fitPlot, h, handToPlayground, highlight, latest, ms, segmented, status, userTables } from "./lib";
+import { adoptSegmented, h, handToPlayground, latest, ms, part, status, userTables, wake } from "./lib";
 
-interface LabSet {
-  name: string;
-  label: string;
-  csv: string;
-  source: string;
-  recipes: Recipe[];
-  rows: number;
-  columns: string[];
-  /** The reader's own file. */
-  mine?: boolean;
-}
-type Reply = Out & { ok: boolean; error?: string; kind?: string; svg?: string };
-
-/** Rows in a CSV: line breaks outside quoted fields, less the header and any final line break. */
-function countRows(csv: string) {
-  let n = 0;
-  let quoted = false;
-  for (let i = 0; i < csv.length; i++) {
-    const c = csv.charCodeAt(i);
-    if (c === 34) quoted = !quoted;
-    else if (c === 10 && !quoted) n++;
-  }
-  return csv.endsWith("\n") ? n - 1 : n;
-}
-const builtIn: LabSet[] = labDatasets.map((d) => ({ ...d, rows: countRows(d.csv), columns: d.csv.slice(0, d.csv.indexOf("\n")).split(",") }));
-
-// FrankenPandas' plot SVGs come with a white background; on this page CSS recolours them.
-function plot(svg: string, label: string) {
-  const box = h("div", { class: "fp-plot", html: svg });
-  fitPlot(box.querySelector("svg"), label);
-  return box;
-}
-
-// How long the tour stays on each analysis, and the largest file the page reads.
+// How long the tour stays on each analysis.
 const DWELL = 3600;
-const LIMIT = 25e6;
-const MINE = "data";
 
 /** A column name as a Python string literal. */
 const lit = (s: string) => JSON.stringify(s);
@@ -93,53 +60,44 @@ export default function lab(el: HTMLElement) {
   let wanted = ds.name;
   // Bumped whenever the view changes, so an answer that arrives for an older view is dropped.
   let view = 0;
+  // The analysis whose answer is on show ("dataset:index"): the build's, until another is drawn.
+  // Running it again only updates the status line.
+  let drawn = `${ds.name}:0`;
 
-  const meta = h("div", { class: "lab-meta" });
-  const fill = (...parts: (Node | null)[]) => meta.replaceChildren(...parts.filter((p): p is Node => p !== null));
-  const list = h("ol", { class: "recipes", "aria-label": "Analyses" });
-  const code = h("pre", { class: "lab-code" });
-  const open = h("a", { class: "lab-open", href: "#play" }, "Edit in the playground ↓");
-  const result = h("div", { class: "lab-result" });
-  const note = h("p", { class: "lab-note" });
-  const line = h("p", { class: "status", role: "status" });
-  const switcher = segmented(
-    "Dataset",
-    [...builtIn.map((d) => ({ value: d.name, label: `${d.label} · ${d.rows} rows` })), { value: MINE, label: "Your own CSV" }],
-    ds.name,
-    (v) => {
-      tour(false);
-      wanted = v;
-      if (v === MINE) {
-        if (mine) show(mine);
-        else empty();
-        return;
-      }
-      show(builtIn.find((d) => d.name === v)!);
-    },
-  );
-  const playLabel = h("span", {}, "Play the tour");
+  const meta = part(el, ".lab-meta");
+  const list = part(el, ".recipes");
+  const code = part(el, ".lab-code");
+  const open = part(el, ".lab-open");
+  const result = part(el, ".lab-result");
+  const note = part(el, ".lab-note");
+  const line = part(el, ".lab-out > .status");
+  const switcher = adoptSegmented(part(el, ".lab-ctl .seg"), (v) => {
+    tour(false);
+    wanted = v;
+    if (v === MINE) {
+      if (mine) show(mine);
+      else empty();
+      return;
+    }
+    show(builtIn.find((d) => d.name === v)!);
+  });
   // Its label says what a press does (play or pause), so it is a plain button, not a toggle.
-  const play = h("button", { type: "button", class: "tour", onclick: () => tour(!touring) }, h("span", { class: "tour-i", "aria-hidden": "true" }), playLabel);
+  const play = part<HTMLButtonElement>(el, ".tour");
+  const playLabel = play.lastElementChild!;
+  play.addEventListener("click", () => tour(!touring));
   el.style.setProperty("--dwell", `${DWELL}ms`);
 
-  // A file, dropped anywhere on the figure or chosen with the button.
-  const picker = h("input", { type: "file", accept: ".csv,text/csv", hidden: true }) as HTMLInputElement;
-  const choose = (text = "Choose a CSV file", cls = "btn go sm") => h("button", { type: "button", class: cls, onclick: () => picker.click() }, text);
-  const drop = h(
-    "div",
-    { class: "lab-drop" },
-    h("span", { class: "drop-i", "aria-hidden": "true" }),
-    h("p", { class: "drop-t" }, h("b", {}, "Drop a CSV file here"), h("span", {}, " or "), choose()),
-    h("p", { class: "drop-n" }, `FrankenPandas reads it in this tab with its own read_csv, compiled to WebAssembly, and suggests analyses from the columns it finds. Nothing is uploaded. Files up to ${LIMIT / 1e6} MB.`),
-  );
-  const cover = h("div", { class: "lab-over", "aria-hidden": "true" }, h("b", {}, "Drop to analyze it here"), h("span", {}, "read in this tab, never uploaded"));
-
-  el.append(
-    h("div", { class: "lab-top" }, h("div", { class: "lab-ctl" }, switcher, play), meta),
-    h("div", { class: "lab-grid" }, list, h("div", { class: "lab-out" }, drop, h("div", { class: "lab-head" }, code, open), result, note, line)),
-    picker,
-    cover,
-  );
+  // A file, dropped anywhere on the figure or chosen with a button ([data-choose]).
+  const picker = part<HTMLInputElement>(el, 'input[type="file"]');
+  el.addEventListener("click", (e) => {
+    if ((e.target as Element).closest("[data-choose]")) picker.click();
+  });
+  list.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest<HTMLElement>(".recipe");
+    if (!b) return;
+    tour(false);
+    void run(Number(b.dataset.i));
+  });
   open.addEventListener("click", () => handToPlayground(ds.recipes[current]!.code));
   picker.addEventListener("change", () => {
     const f = picker.files?.[0];
@@ -208,6 +166,7 @@ export default function lab(el: HTMLElement) {
     ds = d;
     current = 0;
     view++;
+    drawn = "";
     el.classList.remove("lab-empty");
     play.disabled = false;
     drawList();
@@ -216,6 +175,7 @@ export default function lab(el: HTMLElement) {
   /** "Your own CSV" before a file: the drop zone in place of the analyses. */
   function empty() {
     view++;
+    drawn = "";
     el.classList.add("lab-empty");
     play.disabled = true;
     meta.replaceChildren(h("p", {}, "Any CSV with a header row: sales, logs, survey answers, an export from a spreadsheet."));
@@ -262,7 +222,7 @@ export default function lab(el: HTMLElement) {
       const rows = countRows(csv);
       if (rows < 1) throw Error("it needs a header row and at least one row of data");
       const ask = async (src: string) => {
-        const r = await call<Reply>("core", { op: "run", large: true, tables: { [MINE]: csv }, ...parse(src, [MINE]) }, { long: true });
+        const r = await call<LabReply>("core", { op: "run", large: true, tables: { [MINE]: csv }, ...parse(src, [MINE]) }, { long: true });
         if (!r.ok) throw Error(r.error);
         return r.data as unknown as { index: string[]; values: { t: string }[] };
       };
@@ -295,41 +255,8 @@ export default function lab(el: HTMLElement) {
   }
 
   function drawList() {
-    const shown = ds.columns.slice(0, 24);
-    fill(
-      h("p", {}, ds.source),
-      h(
-        "p",
-        { class: "lab-cols" },
-        h("b", {}, `${ds.rows.toLocaleString("en-US")} × ${ds.columns.length}`),
-        ...shown.map((c) => h("code", {}, c)),
-        ds.columns.length > shown.length ? h("span", {}, `+${ds.columns.length - shown.length} more`) : null,
-      ),
-      ds.mine ? h("p", { class: "lab-again" }, choose("Choose another file", "chip")) : null,
-    );
-    list.replaceChildren(
-      ...ds.recipes.map((r, i) =>
-        h(
-          "li",
-          {},
-          h(
-            "button",
-            {
-              type: "button",
-              class: "recipe",
-              "aria-pressed": String(i === current),
-              onclick: () => {
-                tour(false);
-                void run(i);
-              },
-            },
-            h("span", { class: "r-n", "aria-hidden": "true" }, String(i + 1).padStart(2, "0")),
-            h("b", {}, r.title),
-            h("code", {}, r.code.replace(/^\w+/, "…")),
-          ),
-        ),
-      ),
-    );
+    meta.innerHTML = labMetaHtml(ds);
+    list.innerHTML = labListHtml(ds, current);
   }
 
   const run = latest(async (i: number) => {
@@ -337,6 +264,8 @@ export default function lab(el: HTMLElement) {
     const d = ds;
     const seen = view;
     const r = d.recipes[i]!;
+    // Its answer already on show (the build's, when the figure starts): only the timing is new.
+    const fresh = drawn === `${d.name}:${i}`;
     list.querySelectorAll<HTMLButtonElement>(".recipe").forEach((b, j) => b.setAttribute("aria-pressed", String(j === i)));
     // On a phone the list is a strip that scrolls sideways; keep the chosen analysis in it.
     const chosen = list.querySelectorAll<HTMLElement>(".recipe")[i];
@@ -344,37 +273,36 @@ export default function lab(el: HTMLElement) {
       const left = chosen.getBoundingClientRect().left - list.getBoundingClientRect().left + list.scrollLeft;
       list.scrollTo({ left, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     }
-    code.innerHTML = `<span class="prompt">&gt;&gt;&gt;</span> ${highlight(r.code)}`;
-    note.textContent = "";
-    el.classList.add("busy");
+    if (!fresh) {
+      code.innerHTML = labCodeHtml(r.code);
+      note.textContent = "";
+      el.classList.add("busy");
+    }
     status(line, "Running…", "wait");
     try {
       // A reader's file can be large, so it waits in the worker for long requests, not ahead of
       // the other figures' requests.
-      const reply = await call<Reply>("core", { op: "run", large: Boolean(d.mine), tables: { [d.name]: d.csv }, ...parse(r.code, [d.name]) }, { long: Boolean(d.mine) });
+      const reply = await call<LabReply>("core", labRequest(d, r.code), { long: Boolean(d.mine) });
       if (seen !== view) return;
       if (!reply.ok) throw Error(reply.error);
       const o = reply.data;
-      let out = "a plot";
-      if (o.kind === "svg" && o.svg) {
-        result.replaceChildren(plot(o.svg, `${r.title}: a plot drawn by FrankenPandas`));
-      } else {
-        result.replaceChildren(h("div", { html: tableHtml(o, { maxRows: 10, label: r.title }) }));
-        const x = o as { kind?: string; cells?: unknown[]; values?: unknown[]; rows_total?: number };
-        const len = (x.rows_total ?? (x.kind === "frame" ? x.cells?.length : x.values?.length) ?? 0).toLocaleString("en-US");
-        out = x.kind === "frame" ? `${len} rows` : x.kind === "series" ? `${len} values` : "one value";
+      if (!fresh) {
+        result.innerHTML = labResultHtml(o, r.title);
+        note.textContent = r.note;
       }
-      note.textContent = r.note;
-      status(line, `${d.rows.toLocaleString("en-US")} rows in, ${out} out, in ${ms(reply.ms)}, in this tab.${d.mine ? " Nothing left your machine." : ""}`, "ok");
+      drawn = `${d.name}:${i}`;
+      status(line, labLine(d, labOut(o), ms(reply.ms)), "ok");
     } catch (e) {
       if (seen !== view) return;
       result.replaceChildren();
+      note.textContent = "";
+      drawn = "";
       status(line, `The engine could not run this: ${e instanceof Error ? e.message : e}`, "err");
     } finally {
       el.classList.remove("busy");
     }
   });
 
-  drawList();
+  wake(el);
   return run(0);
 }

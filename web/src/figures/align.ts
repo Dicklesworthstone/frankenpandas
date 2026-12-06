@@ -1,43 +1,15 @@
 // Two editable Series, combined by Series::add_with_policy (and sub/mul/div) with an evidence
 // ledger attached. The alignment plan is drawn as arcs from each input row to the answer row it
 // feeds (_arcs.ts), with the answer's values in the middle; the ledger's witness sits beside the
-// two editors.
+// two editors. The build drew all of it from the engine's answer for the first starting point; this
+// wires it, asks the engine again for the timing, and redraws on every edit.
 import { call } from "../client/engine";
 import { alignPresets, type AlignPreset } from "../samples";
-import { arcs, type Row } from "./_arcs";
-import { tableHtml, type SeriesOut } from "./_table";
-import { h, latest, ms, segmented, status } from "./lib";
+import { alignLine, alignRequest, arcs, editorHtml, ledgerHtml, MAX_ROWS, OPS, rowsOf, type AlignReply, type Op, type Row, type Side } from "./_arcs";
+import { tableHtml } from "./_table";
+import { adoptSegmented, latest, ms, part, status, wake } from "./lib";
 
 type Label = string | number;
-interface Side {
-  index: Label[];
-  values: (number | null)[];
-}
-interface Witness {
-  operation: string;
-  alignment_mode: string;
-  input_index_identity: { role: string; len: number; has_duplicates: boolean; fingerprint: string }[];
-  output_index_identity: { len: number; has_duplicates: boolean; fingerprint: string };
-  null_nan_policy: string;
-  output_ordering_contract: string;
-}
-interface Reply {
-  ok: boolean;
-  error?: string;
-  plan: { union: string[]; left: (number | null)[]; right: (number | null)[]; duplicates: boolean };
-  result: SeriesOut | { kind: "error"; text: string };
-  ledger: { records: { action: string; metrics: { posterior_compatible: number } }[]; witnesses: Witness[]; cards: string[] };
-}
-
-const OPS = [
-  { value: "add", label: "a + b", sym: "+" },
-  { value: "sub", label: "a − b", sym: "−" },
-  { value: "mul", label: "a × b", sym: "×" },
-  { value: "div", label: "a ÷ b", sym: "÷" },
-] as const;
-type Op = (typeof OPS)[number]["value"];
-const MAX_ROWS = 8;
-
 const toLabel = (s: string): Label => (/^-?\d+$/.test(s.trim()) ? Number(s) : s.trim());
 
 // A typed value. Empty or "NaN" is missing on purpose; a comma works as the decimal point. Anything
@@ -50,76 +22,68 @@ function readValue(raw: string): { value: number | null; problem: string } {
   if (!Number.isFinite(n)) return { value: null, problem: "This figure sends finite numbers only, so it is treated as missing (NaN)" };
   return { value: n, problem: "" };
 }
-const short = (fp: string) => fp.replace(/^sha256:/, "").slice(0, 10) + "…";
 
 export default function align(el: HTMLElement) {
   let left: Side = structuredClone(alignPresets[0]!.left);
   let right: Side = structuredClone(alignPresets[0]!.right);
   let op: Op = "add";
+  // The inputs whose answer is on show: the build's, until another is drawn. Asking again only
+  // updates the status line.
+  const key = (a: Side, b: Side, o: Op) => JSON.stringify([a, b, o]);
+  let drawn = key(left, right, op);
 
-  const presets = h("div", { class: "chips", role: "group", "aria-label": "Starting points" });
-  const presetButtons = alignPresets.map((p, i) =>
-    h("button", { type: "button", class: "chip", "aria-pressed": String(i === 0), onclick: () => usePreset(p, i) }, p.label),
-  );
-  presets.append(...presetButtons);
-  const opSeg = segmented("Operation", OPS.map((o) => ({ value: o.value, label: o.label })), op, (v) => {
+  // The picture (kept at the top of the figure, so the controls and editors below it move nothing
+  // above them), the status line that announces each result, a refusal under the picture, the two
+  // editors and the witness.
+  const stage = part(el, "[data-arcs]");
+  const presets = part(el, ".align-controls .chips");
+  const presetButtons = [...presets.querySelectorAll<HTMLButtonElement>("button")];
+  const line = part(el, ".align-controls + .status");
+  const refusal = part(el, ".arc-error");
+  const editA = part(el, '[data-side="a"]');
+  const editB = part(el, '[data-side="b"]');
+  const ledger = part(el, ".ledger");
+  presets.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest<HTMLElement>(".chip");
+    if (b) usePreset(alignPresets[Number(b.dataset.i)]!, Number(b.dataset.i));
+  });
+  adoptSegmented<Op>(part(el, ".align-controls .seg"), (v) => {
     op = v;
     void run();
   });
-
-  const editA = h("div", { class: "side", "data-side": "a" });
-  const editB = h("div", { class: "side", "data-side": "b" });
-  const ledger = h("div", { class: "ledger" });
-  // The status line announces each result; the picture is not a live region.
-  const line = h("p", { class: "status", role: "status" });
-  // The picture the build drew (both inputs, waiting), redrawn here on every reply. It keeps the
-  // top of the figure, so the controls and editors added below it move nothing above them.
-  const stage = el.querySelector<HTMLElement>("[data-arcs]") ?? h("div", { class: "arc-stage", "data-arcs": "" });
-  // A refusal (an error from the engine) shows under the picture.
-  const refusal = h("div", { class: "arc-error" });
-  if (!stage.isConnected) el.append(stage);
-  stage.after(
-    h("div", { class: "fig-controls align-controls" }, presets, opSeg),
-    line,
-    refusal,
-    h("div", { class: "align-grid" }, editA, editB, ledger),
-  );
   const paint = (a: Side, b: Side, rows: Row[], sym: string, dtype?: string) => {
-    stage.innerHTML = arcs(a, b, rows, { sym, dtype, id: "arc-w" }) + arcs(a, b, rows, { sym, dtype, narrow: true, id: "arc-n" });
+    stage.innerHTML = arcs(a, b, rows, { sym, dtype, id: "arc-w", fade: true }) + arcs(a, b, rows, { sym, dtype, narrow: true, id: "arc-n", fade: true });
   };
 
-  function editor(box: HTMLElement, name: "a" | "b", side: Side) {
-    const rows = side.index.map((label, i) =>
-      h(
-        "tr",
-        {},
-        h("td", {}, h("input", { class: "lab", value: String(label), "aria-label": `${name}: label of row ${i + 1}`, maxlength: 12, oninput: (e) => {
-          side.index[i] = toLabel((e.target as HTMLInputElement).value);
-          void run();
-        } })),
-        // No inputmode: the decimal keypad on phones has no minus sign.
-        h("td", {}, h("input", { class: "val", value: side.values[i] === null ? "" : String(side.values[i]), placeholder: "NaN", autocomplete: "off", "aria-label": `${name}: value of row ${i + 1} (empty for missing)`, oninput: (e) => {
-          const input = e.target as HTMLInputElement;
-          const { value, problem } = readValue(input.value);
-          if (problem) input.setAttribute("aria-invalid", "true");
-          else input.removeAttribute("aria-invalid");
-          input.title = problem;
-          side.values[i] = value;
-          void run();
-        } })),
-        h("td", {}, h("button", { type: "button", class: "x", "aria-label": `Remove row ${i + 1} from ${name}`, disabled: side.index.length <= 1, onclick: () => {
-          side.index.splice(i, 1);
-          side.values.splice(i, 1);
-          draw();
-          void run();
-          // The pressed button is gone; focus the row that took its place, or the add button.
-          const xs = box.querySelectorAll<HTMLButtonElement>("button.x");
-          const near = xs[Math.min(i, xs.length - 1)];
-          (near && !near.disabled ? near : box.querySelector<HTMLButtonElement>("button.add"))?.focus();
-        } }, "×")),
-      ),
-    );
-    const add = h("button", { type: "button", class: "add", disabled: side.index.length >= MAX_ROWS, onclick: () => {
+  /** Wires an editor drawn by editorHtml to `side`. */
+  function wire(box: HTMLElement, name: "a" | "b", side: Side) {
+    box.querySelectorAll("tbody tr").forEach((tr, i) => {
+      const [lab, val] = tr.querySelectorAll("input");
+      lab!.addEventListener("input", () => {
+        side.index[i] = toLabel(lab!.value);
+        void run();
+      });
+      val!.addEventListener("input", () => {
+        const { value, problem } = readValue(val!.value);
+        if (problem) val!.setAttribute("aria-invalid", "true");
+        else val!.removeAttribute("aria-invalid");
+        val!.title = problem;
+        side.values[i] = value;
+        void run();
+      });
+      tr.querySelector("button.x")!.addEventListener("click", () => {
+        side.index.splice(i, 1);
+        side.values.splice(i, 1);
+        draw();
+        void run();
+        // The pressed button is gone; focus the row that took its place, or the add button.
+        const xs = box.querySelectorAll<HTMLButtonElement>("button.x");
+        const near = xs[Math.min(i, xs.length - 1)];
+        (near && !near.disabled ? near : box.querySelector<HTMLButtonElement>("button.add"))?.focus();
+      });
+    });
+    box.querySelector("button.add")!.addEventListener("click", () => {
+      if (side.index.length >= MAX_ROWS) return;
       const used = new Set(side.index.map(String));
       const next = "abcdefghijklmnopqrstuvwxyz".split("").find((c) => !used.has(c)) ?? "z";
       side.index.push(next);
@@ -127,14 +91,12 @@ export default function align(el: HTMLElement) {
       draw();
       void run();
       (box.querySelectorAll("input.lab")[side.index.length - 1] as HTMLInputElement | undefined)?.focus();
-    } }, "+ row");
-    box.replaceChildren(
-      h("p", { class: "side-name" }, h("code", {}, name), h("span", {}, "Series · edit labels and values")),
-      h("table", { class: "edit" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "label"), h("th", { scope: "col" }, "value"), h("th", { scope: "col" }, h("span", { class: "sr" }, "remove")))), h("tbody", {}, ...rows)),
-      add,
-    );
+    });
   }
-
+  function editor(box: HTMLElement, name: "a" | "b", side: Side) {
+    box.innerHTML = editorHtml(name, side);
+    wire(box, name, side);
+  }
   function draw() {
     editor(editA, "a", left);
     editor(editB, "b", right);
@@ -154,76 +116,33 @@ export default function align(el: HTMLElement) {
     const a: Side = structuredClone(left);
     const b: Side = structuredClone(right);
     const sym = OPS.find((o) => o.value === op)!.sym;
+    const asked = key(a, b, op);
     try {
-      const reply = await call<Reply>("core", { op: "align", operator: op, mode: "strict", left: { name: "a", ...a }, right: { name: "b", ...b } });
+      const reply = await call<AlignReply>("core", alignRequest(op, a, b));
       const d = reply.data;
       if (!reply.ok) {
         paint(a, b, [], sym);
         refusal.innerHTML = tableHtml({ kind: "error", text: reply.error ?? "error" });
         ledger.replaceChildren();
+        drawn = "";
         status(line, "FrankenPandas refused these inputs.", "err");
         return;
       }
-      if (d.result.kind === "series") refusal.replaceChildren();
-      else refusal.innerHTML = tableHtml(d.result);
-      paint(a, b, rowsOf(d.plan, d.result), sym, d.result.kind === "series" ? d.result.dtype : undefined);
-      drawLedger(d.ledger);
-      const missing = d.plan.left.filter((x) => x === null).length + d.plan.right.filter((x) => x === null).length;
-      status(
-        line,
-        `${d.plan.union.length} aligned rows${d.plan.duplicates ? ", repeated labels paired with every match" : ""}${missing ? `, ${missing} filled with NaN because one side lacks the label` : ""}. ${ms(reply.ms)} in this tab.`,
-        "ok",
-      );
+      if (asked !== drawn) {
+        if (d.result.kind === "series") refusal.replaceChildren();
+        else refusal.innerHTML = tableHtml(d.result);
+        paint(a, b, rowsOf(d.plan, d.result), sym, d.result.kind === "series" ? d.result.dtype : undefined);
+        ledger.innerHTML = ledgerHtml(d.ledger);
+        drawn = asked;
+      }
+      status(line, alignLine(d.plan, ms(reply.ms)), "ok");
     } catch (e) {
       status(line, `The engine could not run: ${e instanceof Error ? e.message : e}`, "err");
     }
   });
 
-  /**
-   * The answer's rows in the answer's order, each with the positions the plan gives it in a and b.
-   * The plan lists the union as aligned; the answer may sort it (pandas sorts the union of two
-   * different indexes), so rows are matched by label, and a repeated label by its occurrence.
-   */
-  function rowsOf(p: Reply["plan"], out: Reply["result"]): Row[] {
-    const key = (labels: string[]) => {
-      const seen = new Map<string, number>();
-      return labels.map((l) => {
-        const k = seen.get(l) ?? 0;
-        seen.set(l, k + 1);
-        return `${l}\u0000${k}`;
-      });
-    };
-    const planKeys = key(p.union);
-    if (out.kind !== "series") return p.union.map((label, i) => ({ label, left: p.left[i] ?? null, right: p.right[i] ?? null }));
-    const at = new Map(planKeys.map((k, i) => [k, i]));
-    return key(out.index).map((k, r) => {
-      const i = at.get(k) ?? r;
-      const c = out.values[r];
-      return { label: out.index[r]!, left: p.left[i] ?? null, right: p.right[i] ?? null, value: c?.t ?? "", na: Boolean(c?.na) };
-    });
-  }
-
-  // The witness as a receipt: what ran, both inputs' fingerprints and the answer's.
-  function drawLedger(l: Reply["ledger"]) {
-    const w = l.witnesses[0];
-    const rec = l.records[0];
-    const fp = (role: string, len: number, dup: boolean, print: string) =>
-      h("div", { class: "rc-row" }, h("dt", {}, role), h("dd", {}, h("span", { class: "rc-n" }, `${len} label${len === 1 ? "" : "s"}${dup ? ", repeats" : ""}`), h("code", { title: print }, short(print))));
-    ledger.replaceChildren(
-      h("p", { class: "rc-head" }, h("span", {}, "Witness"), h("b", {}, w ? w.operation : "none")),
-      w
-        ? h(
-            "dl",
-            { class: "receipt-l" },
-            h("div", { class: "rc-row" }, h("dt", {}, "alignment"), h("dd", {}, `${w.alignment_mode}, by label`)),
-            ...w.input_index_identity.map((x) => fp(`${x.role === "left" ? "a" : "b"} index`, x.len, x.has_duplicates, x.fingerprint)),
-            fp("answer", w.output_index_identity.len, w.output_index_identity.has_duplicates, w.output_index_identity.fingerprint),
-            rec ? h("div", { class: "rc-row" }, h("dt", {}, "decision"), h("dd", {}, h("b", {}, rec.action), ` · posterior ${(rec.metrics.posterior_compatible * 100).toFixed(1)}%`)) : "",
-          )
-        : h("p", { class: "muted" }, "No witness was recorded."),
-    );
-  }
-
-  draw();
+  wire(editA, "a", left);
+  wire(editB, "b", right);
+  wake(el);
   void run();
 }
