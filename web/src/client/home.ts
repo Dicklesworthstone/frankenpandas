@@ -5,13 +5,15 @@ import { figures } from "virtual:figures";
 type Mount = (el: HTMLElement) => void | Promise<void>;
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** Figures whose module or first step is still on its way. */
+const starting = new Set<Promise<void>>();
 function mount(el: HTMLElement) {
   const name = el.dataset.figure as keyof typeof figures | undefined;
   if (!name || el.dataset.mounted) return;
   el.dataset.mounted = "1";
   const load = figures[name];
   if (!load) return;
-  load()
+  const started = load()
     .then((m: { default: Mount }) => m.default(el))
     .then(() => el.classList.add("live"))
     .catch((e: unknown) => {
@@ -22,6 +24,8 @@ function mount(el: HTMLElement) {
       note.textContent = `This figure could not start: ${e instanceof Error ? e.message : String(e)}. The rest of the page still works.`;
       el.append(note);
     });
+  starting.add(started);
+  void started.then(() => starting.delete(started));
 }
 
 const near = new IntersectionObserver(
@@ -152,6 +156,66 @@ new ResizeObserver(() => {
   if (performance.now() > pinned.until) pinned = null;
   else pinned.el.scrollIntoView({ block: "start", behavior: pinned.instant ? "instant" : "auto" });
 }).observe(document.body);
+
+// Figures also mount ahead of the reader, one at a time while the page is at rest, nearest first.
+// Building a figure, and the growth when its first answer arrives (up to 1,400 px on a phone), then
+// happen between scrolls instead of in the middle of one, and a figure no longer grows as it comes
+// into view. While the page is held at a place (a chapter page, a link just followed), the figures
+// above it go first: the pin re-aims at that place as each one grows. Not with Save-Data on, since
+// a figure can fetch the 1.4 MB engine, and not while the tab is hidden.
+let stirred = 0;
+for (const type of ["scroll", "wheel", "touchstart", "pointerdown", "keydown"]) {
+  addEventListener(type, () => (stirred = performance.now()), { capture: true, passive: true });
+}
+/** At the browser's next idle moment; WebKit has no requestIdleCallback. */
+const whenIdle = (f: (deadline?: IdleDeadline) => void) => ("requestIdleCallback" in window ? requestIdleCallback(f) : setTimeout(f, 200));
+function nextFigure() {
+  let next: HTMLElement | null = null;
+  let best = Infinity;
+  for (const el of document.querySelectorAll<HTMLElement>("[data-figure]:not([data-mounted])")) {
+    const r = el.getBoundingClientRect();
+    const above = r.bottom <= 0;
+    const away = (above ? -r.bottom : Math.max(0, r.top - innerHeight)) + (pinned && !above ? 1e7 : 0);
+    if (away < best) [next, best] = [el, away];
+  }
+  return next;
+}
+const fetched = new WeakSet<HTMLElement>();
+function ahead(deadline?: IdleDeadline) {
+  if (document.hidden) {
+    addEventListener("visibilitychange", () => whenIdle(ahead), { once: true });
+    return;
+  }
+  // A figure still starting (the ones in view go first), one at a time.
+  if (starting.size) {
+    void Promise.all(starting).then(() => whenIdle(ahead));
+    return;
+  }
+  // Not at rest: the reader scrolled, tapped or typed in the last 300 ms, or a frame is due within
+  // 20 ms (an animation running, say).
+  if (performance.now() - stirred < 300 || (deadline && deadline.timeRemaining() < 20)) {
+    whenIdle(ahead);
+    return;
+  }
+  const el = nextFigure();
+  if (!el) return;
+  // The figure's code first; the figure itself at a later idle moment, so that building it does
+  // not wait on the network and then run whenever the code arrives.
+  const load = figures[el.dataset.figure as keyof typeof figures];
+  if (load && !fetched.has(el)) {
+    fetched.add(el);
+    const next = () => whenIdle(ahead);
+    load().then(next, next);
+    return;
+  }
+  near.unobserve(el);
+  mount(el);
+  whenIdle(ahead);
+}
+if (!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) {
+  if (document.readyState === "complete") whenIdle(ahead);
+  else addEventListener("load", () => whenIdle(ahead), { once: true });
+}
 
 // The numbers in the stat strips count up the first time they come into view, and end on exactly
 // the text the build wrote.
