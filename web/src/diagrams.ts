@@ -305,3 +305,9 @@ export function abba(order: string, rounds: number) {
   const spoken = [...order].map((c) => (c === "A" ? "pandas" : "FrankenPandas")).join(", ");
   return `<div class="abba" role="img" aria-label="Each round times the two libraries in this order: ${spoken}; ${rounds} rounds per lane."><span class="abba-row" aria-hidden="true">${cells}</span><span class="abba-x" aria-hidden="true">× ${rounds}</span></div>`;
 }
+
+/* ========== Design round, agent A: the opening (hero, why, jobs, compare, box) ========== */
+
+/* ========== Design round, agent B: chapters 01–05 (try it, align, missing, proof, speed) ========== */
+
+/* ========== Design round, agent C: chapters 06–09 (safety, formats, engine, install) ========== */
