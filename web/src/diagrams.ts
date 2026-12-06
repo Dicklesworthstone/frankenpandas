@@ -378,7 +378,8 @@ export function lineageArt(items: Milestone[], variant: "wide" | "narrow", sink:
   const b = S.box;
   const markSize = b * 0.62;
   const glow = `<radialGradient id="${id}-glow"><stop offset="0" stop-color="${HEX.lime}" stop-opacity=".42"/><stop offset=".38" stop-color="${HEX.lime}" stop-opacity=".12"/><stop offset=".7" stop-color="${HEX.sky}" stop-opacity=".05"/><stop offset="1" stop-color="${HEX.sky}" stop-opacity="0"/></radialGradient><linearGradient id="${id}-rim" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e9ffc2"/><stop offset=".5" stop-color="${HEX.lime}"/><stop offset="1" stop-color="${HEX.sky}"/></linearGradient><filter id="${id}-blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${wide ? 3.2 : 2.2}"/></filter>`;
-  const sinkArt = `<circle cx="${S.x}" cy="${S.y}" r="${wide ? 200 : 104}" fill="url(#${id}-glow)"/><circle class="lin-ring" cx="${S.x}" cy="${S.y}" r="${f1(b * 0.86)}"/><circle class="lin-ring r2" cx="${S.x}" cy="${S.y}" r="${f1(b * 1.22)}"/><rect x="${f1(S.x - b / 2)}" y="${f1(S.y - b / 2)}" width="${b}" height="${b}" rx="${f1(b * 0.24)}" fill="#070912" stroke="url(#${id}-rim)" stroke-width="${wide ? 2.4 : 1.8}"/>${markAt(S.x - markSize / 2, S.y - markSize * 0.46, markSize)}`;
+  // On a phone the drawing fills the screen, so its glow stops at the right edge instead of past it.
+  const sinkArt = `<circle cx="${S.x}" cy="${S.y}" r="${wide ? 200 : W - S.x}" fill="url(#${id}-glow)"/><circle class="lin-ring" cx="${S.x}" cy="${S.y}" r="${f1(b * 0.86)}"/><circle class="lin-ring r2" cx="${S.x}" cy="${S.y}" r="${f1(b * 1.22)}"/><rect x="${f1(S.x - b / 2)}" y="${f1(S.y - b / 2)}" width="${b}" height="${b}" rx="${f1(b * 0.24)}" fill="#070912" stroke="url(#${id}-rim)" stroke-width="${wide ? 2.4 : 1.8}"/>${markAt(S.x - markSize / 2, S.y - markSize * 0.46, markSize)}`;
   const sinkText = wide
     ? `<text class="lin-sink" x="${S.x}" y="${S.y + b / 2 + 34}" text-anchor="middle">${escape(sink.name)}</text><text class="lin-sub" x="${S.x}" y="${S.y + b / 2 + 56}" text-anchor="middle">${escape(sink.note)}</text>`
     : `<text class="lin-sink" x="${S.x}" y="${S.y - b / 2 - 30}" text-anchor="middle">${escape(sink.name)}</text><text class="lin-sub" x="${S.x}" y="${S.y - b / 2 - 15}" text-anchor="middle">${escape(sink.note)}</text>`;
@@ -1006,11 +1007,14 @@ function crateGraphSvg(o: CgOpts) {
       const tw = cMono(stampText, o.stamp) + icon + 4;
       const sx = cx(n) - tw / 2;
       const sy = top + o.nodeH * 0.77;
-      const box = `<rect class="ug-halo" x="${cR(x - 3)}" y="${cR(top - 3)}" width="${o.nodeW + 6}" height="${o.nodeH + 6}" rx="14" filter="url(#ug-${o.id}-soft)"/><rect class="ug-box" x="${cR(x)}" y="${cR(top)}" width="${o.nodeW}" height="${o.nodeH}" rx="12"/><text class="ug-name" x="${cR(cx(n))}" y="${cR(top + o.nodeH * 0.43)}" font-size="${o.name}">${escape(n)}</text>`;
+      const box = `<rect class="ug-halo" x="${cR(x - 3)}" y="${cR(top - 3)}" width="${o.nodeW + 6}" height="${o.nodeH + 6}" rx="14" filter="url(#ug-${o.id}-soft)"/><rect class="ug-box" x="${cR(x)}" y="${cR(top)}" width="${o.nodeW}" height="${o.nodeH}" rx="12"/><text class="ug-name" x="${cR(cx(n))}" y="${cR(top + o.nodeH * 0.43)}" font-size="${o.name}">${escape(n)} </text>`;
+      // The space after the name is not drawn; it keeps the name and the stamp two words when the
+      // link's text is read as one string (the accessible name, from aria-label, starts with both).
       const mark = s
         ? `<g class="ug-stamp"><path class="ug-sh" transform="translate(${cR(sx)} ${cR(sy - icon * 0.82)}) scale(${cR((icon / 24) * 100) / 100})" d="${shieldPath}"/><text x="${cR(sx + icon + 4)}" y="${cR(sy)}" font-size="${o.stamp}">${escape(stampText)}</text></g>`
         : "";
-      const said = `${n}: ${s ? `#![forbid(unsafe_code)] in ${s.file}, line ${s.line}` : "no forbid(unsafe_code) line found"}. ${deps.get(n)!.length ? `Builds on ${deps.get(n)!.join(", ")}.` : "Builds on no other crate here."}`;
+      // The accessible name starts with the visible text, then says where the line is.
+      const said = `${n} ${s ? `${stampText}, line ${s.line} of ${s.file}` : "(no forbid(unsafe_code) line found)"}. ${deps.get(n)!.length ? `Builds on ${deps.get(n)!.join(", ")}.` : "Builds on no other crate here."}`;
       return s
         ? `<a class="ug-n ugn-${n} ${rel}" href="${cBlob(s.file)}#L${s.line}" aria-label="${escape(said)}">${box}${mark}</a>`
         : `<g class="ug-n ugn-${n} ${rel}" role="img" aria-label="${escape(said)}">${box}</g>`;
@@ -1018,7 +1022,7 @@ function crateGraphSvg(o: CgOpts) {
     .join("");
   // Pointing at a crate lights the lines to and from it, and the crates at their other ends.
   const sel = `.ug-${o.id}.ug-svg`;
-  const rules = names.map((n) => `${sel}:has(.ugn-${n}:is(:hover,:focus-visible)) :is(.uga-${n},.ugb-${n}){opacity:1}${sel}:has(.ugn-${n}:is(:hover,:focus-visible)) .ugr-${n} .ug-box{stroke-opacity:.95}`).join("");
+  const rules = names.map((n) => `${sel}:has(.ugn-${n}:is(:hover,:focus-visible)) :is(.uga-${n},.ugb-${n},.ugr-${n}){opacity:1}`).join("");
   const lines = paths.map((p) => `<path d="${p.d}"/>`).join("");
   return `<svg class="ug-svg ug-${o.id}" viewBox="0 0 ${o.W} ${H}" role="group" aria-label="The ${names.length} crates of FrankenPandas and the crates each builds on, each linked to its forbid(unsafe_code) line"><style>${rules}</style><defs><linearGradient id="ug-${o.id}-g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${H}"><stop offset="0" stop-color="${cHex.violet}"/><stop offset="1" stop-color="${cHex.sky}"/></linearGradient>${cBlur(`ug-${o.id}-blur`, o.W, H, 4)}${cBlur(`ug-${o.id}-soft`, o.W, H, 7)}</defs><g aria-hidden="true" fill="none" stroke="url(#ug-${o.id}-g)"><g class="ug-glow" filter="url(#ug-${o.id}-blur)">${lines}</g><g class="ug-edges">${paths.map((p) => `<path class="ug-e uga-${p.a} ugb-${p.b}" d="${p.d}"/>`).join("")}</g></g>${nodes}</svg>`;
 }
@@ -1091,8 +1095,8 @@ const pfNodes: Record<string, { tone: CTone; title: string; sub: string; icon: s
   join: { tone: "violet", title: "A join over its row cap", sub: "IssueKind::JoinCardinality", icon: "join" },
   reject: { tone: "pink", title: "Reject", sub: "fails closed", icon: "x" },
   repair: { tone: "violet", title: "A logged repair", sub: "bounded, not stopped", icon: "fix" },
-  running: { tone: "lime", title: "Pipeline keeps running", sub: "the cap marks what to review", icon: "play" },
-  ledger: { tone: "sky", title: "The ledger", sub: "every decision, kept", icon: "rec" },
+  running: { tone: "lime", title: "Pipeline keeps running", sub: "flagged for review", icon: "play" },
+  ledger: { tone: "sky", title: "The ledger", sub: "EvidenceLedger", icon: "rec" },
 };
 const pfIcons: Record<string, string> = {
   q: '<path d="M9.2 9.3a2.9 2.9 0 1 1 3.9 2.7c-.7.3-1.1.9-1.1 1.6v.6"/><path d="M12 17.2v.1"/>',
@@ -1172,13 +1176,13 @@ export function policyFlow() {
     1280,
     520,
     [
-      { id: "unknown", x: 14, y: 160, w: 284, h: 96 },
-      { id: "weigh", x: 392, y: 84, w: 352, h: 248 },
-      { id: "reject", x: 850, y: 164, w: 214, h: 88 },
-      { id: "ledger", x: 1086, y: 268, w: 182, h: 96 },
-      { id: "join", x: 14, y: 404, w: 284, h: 96 },
-      { id: "repair", x: 412, y: 404, w: 296, h: 96 },
-      { id: "running", x: 800, y: 404, w: 296, h: 96 },
+      { id: "unknown", x: 12, y: 160, w: 304, h: 96 },
+      { id: "weigh", x: 414, y: 100, w: 352, h: 216 },
+      { id: "reject", x: 864, y: 164, w: 204, h: 88 },
+      { id: "ledger", x: 1046, y: 276, w: 222, h: 96 },
+      { id: "join", x: 12, y: 404, w: 304, h: 96 },
+      { id: "repair", x: 414, y: 404, w: 300, h: 96 },
+      { id: "running", x: 812, y: 404, w: 322, h: 96 },
     ],
     [
       E("unknown", "t", "reject", "t", "pink", "strict: by rule", { reach: [150, 150] }),
@@ -1195,20 +1199,20 @@ export function policyFlow() {
   const mid = policySvg(
     "pfm",
     900,
-    700,
+    664,
     [
       { id: "unknown", x: 16, y: 12, w: 300, h: 92 },
-      { id: "weigh", x: 112, y: 160, w: 300, h: 246 },
-      { id: "reject", x: 16, y: 458, w: 236, h: 86 },
-      { id: "ledger", x: 334, y: 596, w: 236, h: 92 },
+      { id: "weigh", x: 112, y: 160, w: 300, h: 212 },
+      { id: "reject", x: 16, y: 434, w: 250, h: 86 },
+      { id: "ledger", x: 334, y: 564, w: 236, h: 92 },
       { id: "join", x: 548, y: 12, w: 300, h: 92 },
       { id: "repair", x: 548, y: 172, w: 300, h: 92 },
       { id: "running", x: 548, y: 332, w: 336, h: 92 },
     ],
     [
-      E("unknown", "b", "reject", "t", "pink", "strict", { fa: 0.18, fb: 0.24, reach: [120, 120], at: 0.5 }),
+      E("unknown", "b", "reject", "t", "pink", "strict", { fa: 0.18, fb: 0.21, reach: [120, 120], at: 0.5 }),
       E("unknown", "b", "weigh", "t", "violet", "hardened", { fa: 0.72, fb: 0.45 }),
-      E("weigh", "b", "reject", "r", "pink", "cheapest", { fa: 0.3, reach: [40, 50] }),
+      E("weigh", "b", "reject", "t", "pink", "cheapest", { fa: 0.25, fb: 0.75, reach: [24, 24] }),
       E("reject", "b", "ledger", "l", "sky", "recorded", { dash: true, reach: [50, 70] }),
       E("join", "b", "repair", "t", "violet", "hardened"),
       E("repair", "b", "running", "t", "lime", "runs"),
@@ -1220,20 +1224,20 @@ export function policyFlow() {
   const tall = policySvg(
     "pft",
     400,
-    1104,
+    1072,
     [
       { id: "unknown", x: 12, y: 8, w: 330, h: 90 },
-      { id: "weigh", x: 92, y: 158, w: 296, h: 246 },
-      { id: "reject", x: 12, y: 458, w: 236, h: 84 },
-      { id: "ledger", x: 12, y: 600, w: 260, h: 88 },
-      { id: "join", x: 12, y: 748, w: 330, h: 90 },
-      { id: "repair", x: 12, y: 878, w: 300, h: 88 },
-      { id: "running", x: 12, y: 1008, w: 376, h: 88 },
+      { id: "weigh", x: 92, y: 158, w: 296, h: 210 },
+      { id: "reject", x: 12, y: 426, w: 236, h: 84 },
+      { id: "ledger", x: 12, y: 568, w: 260, h: 88 },
+      { id: "join", x: 12, y: 716, w: 330, h: 90 },
+      { id: "repair", x: 12, y: 846, w: 300, h: 88 },
+      { id: "running", x: 12, y: 976, w: 376, h: 88 },
     ],
     [
       E("unknown", "b", "reject", "t", "pink", "strict", { fa: 0.12, fb: 0.17, reach: [60, 60], at: 0.5 }),
       E("unknown", "b", "weigh", "t", "violet", "hardened", { fa: 0.68, fb: 0.55, reach: [24, 24] }),
-      E("weigh", "b", "reject", "r", "pink", "cheapest", { fa: 0.3, reach: [26, 40], at: 0.6 }),
+      E("weigh", "b", "reject", "t", "pink", "cheapest", { fa: 0.25, fb: 0.78, reach: [22, 22] }),
       E("reject", "b", "ledger", "t", "sky", "recorded", { dash: true, fa: 0.4, fb: 0.35, reach: [24, 24] }),
       E("join", "b", "repair", "t", "violet", "hardened", { fa: 0.3, fb: 0.3, reach: [16, 16] }),
       E("repair", "b", "running", "t", "lime", "runs", { fa: 0.3, fb: 0.27, reach: [16, 16] }),
@@ -1282,7 +1286,7 @@ export function formatHub(list: HubFormat[]) {
   const RX = 518;
   const RY = 262;
   const NW = 212;
-  const NH = 72;
+  const NH = 78;
   const FW = 316;
   const FH = 206;
   const runs = (ids: string[]) => (ids.some((id) => ioRun.find((f) => f.id === id)?.read) ? "trip" : ids.some((id) => ioRun.some((f) => f.id === id)) ? "write" : "");
@@ -1322,7 +1326,7 @@ export function formatHub(list: HubFormat[]) {
       const tag = f.live === "trip" ? "round-trips here" : "written here";
       const badge = f.live ? `<g class="fh-tag"><rect x="${cR(x + NW - cMono(tag, 12.5) - 30)}" y="${cR(y - 12)}" width="${cR(cMono(tag, 12.5) + 20)}" height="24" rx="12"/><text x="${cR(x + NW - 20)}" y="${cR(y + 4.4)}" font-size="12.5" text-anchor="end">${tag}</text></g>` : "";
       const said = `${f.name}: ${f.rw === "rw" ? "read and write" : f.rw === "r" ? "read" : "write"}. ${f.note}.${f.live ? ` ${f.live === "trip" ? "Round-trips in this tab." : "Written in this tab."}` : ""}`;
-      return `<g class="fh-n${f.live ? ` live ${f.live}` : ""}"><title>${escape(said)}</title><rect class="fh-halo" x="${cR(x)}" y="${cR(y)}" width="${NW}" height="${NH}" rx="16" filter="url(#fh-soft)"/><rect class="fh-box" x="${cR(x)}" y="${cR(y)}" width="${NW}" height="${NH}" rx="16"/><text class="fh-name" x="${cR(f.x)}" y="${cR(y + 29)}" font-size="19">${escape(f.name)}</text>${rwText(f.rw, f.x, y + 53, 14.5)}${badge}</g>`;
+      return `<g class="fh-n${f.live ? ` live fh-${f.live}` : ""}"><title>${escape(said)}</title><rect class="fh-halo" x="${cR(x)}" y="${cR(y)}" width="${NW}" height="${NH}" rx="16" filter="url(#fh-soft)"/><rect class="fh-box" x="${cR(x)}" y="${cR(y)}" width="${NW}" height="${NH}" rx="16"/><text class="fh-name" x="${cR(f.x)}" y="${cR(y + 36)}" font-size="19">${escape(f.name)}</text>${rwText(f.rw, f.x, y + 59, 14.5)}${badge}</g>`;
     })
     .join("");
   // The frame in the middle: the orders table the figure above writes and reads back.
@@ -1346,7 +1350,7 @@ export function formatHub(list: HubFormat[]) {
   const label = `The file formats FrankenPandas reads and writes, around a DataFrame: ${list.map((f) => `${f.name} (${f.rw === "rw" ? "read and write" : f.rw === "r" ? "read" : "write"})`).join(", ")}.`;
   const svg = `<svg class="fh-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${escape(label)}"><defs>${cMarkers("fh-m", ["sky", "lime"])}${cBlur("fh-blur", W, H, 3.5)}${cBlur("fh-soft", W, H, 10)}${cBlur("fh-wide", W, H, 26)}</defs><g class="fh-glow" fill="none" filter="url(#fh-blur)">${spokes.replace(/ marker-end="[^"]*"/g, "")}</g><g fill="none">${spokes}</g>${frame}${nodes}</svg>`;
   const tiles = `<ul class="fh-tiles" aria-label="File formats">${placed
-    .map((f) => `<li class="fh-t${f.live ? ` ${f.live}` : ""}"><b>${escape(f.name)}</b><span class="fh-trw">${f.rw.includes("r") ? `<i class="r">read</i>` : ""}${f.rw.includes("w") ? `<i class="w">write</i>` : ""}</span><small>${escape(f.note)}</small>${f.live ? `<em>${f.live === "trip" ? "round-trips in this tab" : "written in this tab"}</em>` : ""}</li>`)
+    .map((f) => `<li class="fh-t${f.live ? ` fh-${f.live}` : ""}"><b>${escape(f.name)}</b><span class="fh-trw">${f.rw.includes("r") ? `<i class="r">read</i>` : ""}${f.rw.includes("w") ? `<i class="w">write</i>` : ""}</span><small>${escape(f.note)}</small>${f.live ? `<em>${f.live === "trip" ? "round-trips here" : "written here"}</em>` : ""}</li>`)
     .join("")}</ul>`;
   return { svg, tiles, frame: peek };
 }

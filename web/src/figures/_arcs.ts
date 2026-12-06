@@ -33,7 +33,7 @@ interface Geo {
 // Wide for tablets and up; narrow for phones, a smaller canvas so the text stays legible when it is
 // scaled to the screen.
 const WIDE: Geo = { W: 1000, H: 340, top: 66, side: 210, mid: 250, label: 17, value: 19, big: 24, cut: 10, min: 15 };
-const NARROW: Geo = { W: 330, H: 320, top: 58, side: 86, mid: 108, label: 13, value: 14, big: 16, cut: 4, min: 12 };
+const NARROW: Geo = { W: 330, H: 300, top: 58, side: 86, mid: 108, label: 13, value: 14, big: 16, cut: 4, min: 12 };
 
 const esc = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -104,7 +104,8 @@ export function arcs(a: Side, b: Side, rows: Row[], o: { sym?: string; dtype?: s
   const nodesB = b.index.map((l, i) => node(bx, g.side, y(i, b.index.length), String(l), val(b.values[i] ?? null), "an-b", g.value, b.values[i] === null)).join("");
   const nodesR = rows.map((r, i) => node(mx, g.mid, y(i, rows.length), r.label, r.value ?? "…", `an-r${r.value === undefined ? " wait" : ""}`, g.big, Boolean(r.na))).join("");
 
-  const hy = g.top + oy - (o.narrow ? 30 : 34);
+  // The headings sit on an alphabetic baseline (WebKit raises a smaller tspan on a central one).
+  const hy = g.top + oy - (o.narrow ? 24 : 27);
   const heads =
     `<text class="ah ah-a" x="${ax + 2}" y="${hy}">a</text>` +
     `<text class="ah ah-r" x="${f1(g.W / 2)}" y="${hy}" text-anchor="middle">a ${esc(sym)} b${o.dtype ? `<tspan class="ah-d" dx="10">${esc(o.dtype)}</tspan>` : ""}</text>` +

@@ -44,9 +44,10 @@ export default function scale(el: HTMLElement) {
   const line = h("p", { class: "status", role: "status" });
   el.append(h("div", { class: "fig-controls sc-controls" }, pick, go), sum, h("div", { class: "sc-body" }, board, table), line);
 
-  // Placeholder rows, so the figure has its shape before the first run.
+  // Placeholder rows, so the figure has its shape before the first run: each holds an empty second
+  // line where the run writes what the step did, so filling in moves nothing below.
   const placeholder = [`df.groupby("region")[["units", "price"]].sum()`, `df.groupby("store")["price"].mean()`, `df.sort_values("price")`, `df.query("units > 50 and price < 10")`, `df.merge(managers, on="region")`, `df["price"].isna().sum()`, `df.describe()`];
-  board.replaceChildren(...placeholder.map((c) => h("li", { class: "sc-step idle" }, h("code", {}, c), h("span", { class: "sc-bar" }, h("i", {})), h("b", {}, "–"))));
+  board.replaceChildren(...placeholder.map((c) => h("li", { class: "sc-step idle" }, h("code", {}, c), h("span", { class: "sc-bar" }, h("i", {})), h("b", {}, "–"), h("small", {}, " "))));
 
   let running = false;
   async function run() {

@@ -44,6 +44,11 @@ if (reduced) {
     (entries) => {
       for (const e of entries) {
         if (e.isIntersecting) {
+          // A block that arrives from above (the reader scrolling up from a chapter page or a jump)
+          // is shown at once. Mid-transition it would be the browser's scroll anchor, and an anchor
+          // whose transform is changing turns anchoring off, so figures mounting above would push
+          // the page down.
+          if (e.boundingClientRect.top < 0) e.target.classList.add("from-above");
           e.target.classList.add("seen");
           seen.unobserve(e.target);
         }
@@ -200,28 +205,6 @@ const spy = new IntersectionObserver(
   { rootMargin: "-45% 0px -50% 0px" },
 );
 for (const el of document.querySelectorAll<HTMLElement>("[data-chapter]")) spy.observe(el);
-
-// Tab lists drawn by the build (the jobs): one panel shows at a time; arrow keys move between tabs.
-for (const list of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
-  const tabs = [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-  const select = (tab: HTMLButtonElement, focus = false) => {
-    for (const t of tabs) {
-      const on = t === tab;
-      t.setAttribute("aria-selected", String(on));
-      t.tabIndex = on ? 0 : -1;
-      document.getElementById(t.getAttribute("aria-controls")!)?.classList.toggle("off", !on);
-    }
-    if (focus) tab.focus();
-  };
-  for (const t of tabs) t.addEventListener("click", () => select(t));
-  list.addEventListener("keydown", (e) => {
-    const i = tabs.indexOf(document.activeElement as HTMLButtonElement);
-    const d = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
-    if (i < 0 || !d) return;
-    e.preventDefault();
-    select(tabs[(i + d + tabs.length) % tabs.length]!, true);
-  });
-}
 
 // "/" or the header's search button goes to the API lookup in the hero, as on most sites with a
 // search box. On a chapter page the hero may not have started yet; the box takes the focus as soon

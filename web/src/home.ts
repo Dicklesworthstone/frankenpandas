@@ -419,60 +419,83 @@ ${beat("wins", "Biggest wins", `Faster in every category, <em class="g">up to ${
 );
 
 /* ---------- 06 Safety ---------- */
+// The crate graph beside three numbers, then the test that keeps the dependency tree short.
+const ugShield = `<svg class="ug-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.4l7.6 3v6.1c0 4.6-3.2 8.6-7.6 10.1-4.4-1.5-7.6-5.5-7.6-10.1V5.4z"/><path d="M8.7 12.3l2.3 2.3 4.4-4.6"/></svg>`;
+const ugStats = `<dl class="ug-stats"><div><dt>crates with <code>#![forbid(unsafe_code)]</code></dt><dd><b>${crateDeps.stamp.size}</b><span>of ${crateDeps.names.length}</span></dd></div><div><dt>dependency edges, read from each <code>Cargo.toml</code></dt><dd><b>${crateDeps.edges.length}</b></dd></div><div><dt>Tokio crates in <code>Cargo.lock</code></dt><dd><b>${supplyChain.inLock}</b></dd></div></dl>`;
+const ugGate = `<div class="ug-gate"><div class="ug-gate-h">${ugShield}<div><p class="ug-gate-t">The supply-chain gate</p><p class="ug-gate-d">A test fails the build if any of these enters <code>Cargo.lock</code>, and checks that CI audits every dependency. <a href="${blob(supplyChain.file)}#L${supplyChain.line}">Read the test</a></p></div></div><ul class="ug-ban" aria-label="Crates the test keeps out of Cargo.lock">${supplyChain.banned.map((b) => `<li><s>${escape(b)}</s></li>`).join("")}</ul><ul class="ug-scan" aria-label="What CI runs">${supplyChain.scans.map((c) => `<li><code>${escape(c)}</code></li>`).join("")}</ul></div>`;
+const policy = policyFlow();
 const safety = chapter(
   "safety",
-  `All ${facts.forbidUnsafe} crates declare <code>#![forbid(unsafe_code)]</code>. Strict mode reproduces pandas exactly; hardened mode adds bounded repairs and writes down every decision.`,
+  `Every one of the ${facts.forbidUnsafe} crates forbids unsafe code. Strict mode reproduces pandas exactly; hardened mode adds bounded repairs and records every decision.`,
   `${beat(
-    "decide",
-    "Runtime policy",
-    `Evidence in, <em class="g">a decision out</em>.`,
-    "Change what the runtime knows and watch it price allow, repair and reject, with fp-runtime's own constants.",
-    `${flow("How the runtime decides", [
-      ["A request", "an operation, perhaps with an option it does not recognize"],
-      ["Weigh the evidence", "log-likelihood terms from what the request shows"],
-      ["Price each action", "the expected loss of allow, repair and reject"],
-      ["Act, and record it", "the cheapest action, written to the ledger"],
-    ])}<div class="fig safety reveal" data-figure="safety">${figHead("Change the evidence, watch the decision", "Interactive")}${needsJs("The decision figure")}</div>`,
+    "unsafe",
+    "Memory safety",
+    `Every crate <em class="g">forbids unsafe code</em>.`,
+    `The compiler refuses an <code>unsafe</code> block in any of them. Point at a crate to trace what it builds on, or open it to read the line.`,
+    `<div class="fig ug reveal">${figHead(`${crateDeps.names.length} crates, each stamped at the top of its source`, "From the source")}<div class="ug-body"><div class="ug-graph">${crateGraph()}</div>${ugStats}</div>${ugGate}</div>`,
   )}
-${beat("guarantees", "Guarantees", `Fails closed, <em class="g">keeps pipelines running</em>.`, "", `<div class="cards three reveal"><article class="card ico" data-tone="violet">${icon("shield")}<h3>Unknown input fails closed</h3><p>Strict mode rejects a request it does not recognize. Hardened mode weighs it and rejects it too: with the shipped constants, the chance it is safe is about 0.18%.</p></article><article class="card ico" data-tone="violet">${icon("check")}<h3>Pipelines keep running</h3><p>A hardened join over its row cap runs as a logged repair, so the cap marks what to review and the pipeline carries on.</p></article><article class="card ico" data-tone="violet">${icon("grid")}<h3>A short, checked dependency tree</h3><p>PostgreSQL speaks the wire protocol directly, and a supply-chain test fails the build if tokio ever enters <code>Cargo.lock</code>.</p></article></div>`)}`,
-  [["decide", "The decision rule"], ["guarantees", "What it guarantees"]],
+${beat(
+  "guarantees",
+  "The rule for the unknown",
+  `Fails closed, <em class="g">keeps pipelines running</em>.`,
+  "Two inputs the runtime will not take on trust, and what each mode does with them, priced with fp-runtime's own constants.",
+  `<div class="fig pf reveal">${figHead("Two inputs, two modes, one ledger", "From fp-runtime")}<div class="pf-art" role="img" aria-label="${escape(policy.label)}">${policy.svg}</div></div>`,
+)}
+${beat(
+  "decide",
+  "Try the rule",
+  `Evidence in, <em class="g">a decision out</em>.`,
+  "Change what the runtime knows and watch it price allow, repair and reject.",
+  `<div class="fig safety reveal" data-figure="safety">${figHead("Change the evidence, watch the decision", "Interactive")}${needsJs("The decision figure")}</div>`,
+)}`,
+  [["unsafe", "No unsafe code"], ["guarantees", "The rule for the unknown"], ["decide", "Try the rule"]],
 );
 
 /* ---------- 07 Formats ---------- */
-const formatRows: [string, string, string, string][] = [
-  ["CSV, TSV", "read · write", "round-trips here", "read_csv's option matrix: usecols, dtype, parse_dates, on_bad_lines…"],
-  ["Fixed-width", "read", "", "read_fwf, with column spans inferred"],
-  ["JSON, JSON Lines", "read · write", "round-trips here", "five orients and Table Schema"],
-  ["Parquet", "read · write", "round-trips here", "Arrow record batches"],
-  ["Feather, Arrow IPC", "read · write", "round-trips here", "file and stream"],
-  ["Excel", "read · write", "round-trips here", "reads .xlsx, .xls, .xlsb and .ods"],
-  ["SQL", "read · write", "", "SQLite built in; MySQL and PostgreSQL as features"],
-  ["HTML, XML", "read · write", "round-trips here", ""],
-  ["pickle, Stata", "read · write", "round-trips here", "pickle as an exact, typed snapshot"],
-  ["LaTeX, Markdown", "write", "written here", "Markdown in five table styles"],
-  ["HDF5", "read · write", "", "as the hdf5 cargo feature"],
-  ["SAS", "read", "", "sas7bdat and XPORT"],
+// What the library reads and writes; `ids` names the formats the IO engine on this page runs.
+const formatList: HubFormat[] = [
+  { name: "CSV · TSV", rw: "rw", ids: ["csv"], note: "read_csv's options: usecols, dtype, parse_dates, on_bad_lines" },
+  { name: "Fixed-width", rw: "r", ids: [], note: "read_fwf, with column spans inferred" },
+  { name: "JSON · JSONL", rw: "rw", ids: ["json", "jsonl"], note: "five orients and Table Schema" },
+  { name: "Parquet", rw: "rw", ids: ["parquet"], note: "as Arrow record batches" },
+  { name: "Feather · Arrow", rw: "rw", ids: ["feather", "arrow"], note: "Arrow IPC, file and stream" },
+  { name: "Excel", rw: "rw", ids: ["excel"], note: "reads .xlsx, .xls, .xlsb and .ods" },
+  { name: "SQL", rw: "rw", ids: [], note: "SQLite built in; MySQL and PostgreSQL as features" },
+  { name: "HTML · XML", rw: "rw", ids: ["html", "xml"], note: "tables in and out" },
+  { name: "pickle", rw: "rw", ids: ["pickle"], note: "an exact, typed snapshot" },
+  { name: "Stata", rw: "rw", ids: ["stata"], note: "read_stata and to_stata, .dta" },
+  { name: "LaTeX · Markdown", rw: "w", ids: ["latex", "markdown"], note: "Markdown in five table styles" },
+  { name: "HDF5", rw: "rw", ids: [], note: "as the hdf5 cargo feature" },
+  { name: "SAS", rw: "r", ids: [], note: "sas7bdat and XPORT" },
 ];
+const hub = formatHub(formatList);
+const readsBack = ioRun.filter((f) => f.read).length;
+// The round-trip figure, drawn here and filled in by figures/formats.ts, so it holds its size
+// from the first paint: a button, four counters, a tile per format and a pane for the one chosen.
+const frExt: Record<string, string> = { csv: "csv", json: "json", jsonl: "jsonl", html: "html", xml: "xml", markdown: "md", latex: "tex", parquet: "parquet", feather: "feather", arrow: "arrows", excel: "xlsx", pickle: "pkl", stata: "dta" };
+const frTiles = ioRun
+  .map((f) => `<button type="button" class="fr-tile idle" data-id="${f.id}" disabled><span class="fr-top"><span class="fr-ext">.${frExt[f.id] ?? f.id}</span><span class="fr-st">${f.read ? "round trip" : "write only"}</span></span><b class="fr-name">${escape(f.label.replace(/\s*\(.*\)$/, ""))}</b><span class="fr-bar"><i></i></span><span class="fr-bytes">${f.binary ? "binary" : "text"}</span></button>`)
+  .join("");
+const frFig = `<div class="fr-top-row"><button class="btn go" type="button" disabled>Write and read back every format</button><p class="fr-note">Downloads the IO engine once, with the Arrow, Parquet and Excel code. Nothing leaves this tab.<span class="fr-size"></span></p></div><dl class="fr-sum"><div><dt>formats written</dt><dd data-k="written">0<small>/${ioRun.length}</small></dd></div><div><dt>read back, every value equal</dt><dd data-k="equal">0<small>/${readsBack}</small></dd></div><div><dt>bytes written</dt><dd data-k="bytes">0</dd></div><div><dt>time in this tab</dt><dd data-k="time">–</dd></div></dl><div class="fr-tiles" role="group" aria-label="The ${ioRun.length} formats">${frTiles}<p class="fr-key" aria-hidden="true"><span class="ok">read back equal</span><span class="write">written only</span></p></div><div class="fr-pane"><div class="fr-in"><div class="fr-info"><p class="fr-h"><b>The frame going in</b><span class="fmt-meta">${hub.frame.cells.length} rows × ${hub.frame.cols.length} columns</span></p><p class="trip">Press the button, or any format, to write this table in all ${ioRun.length} and read each file back with FrankenPandas' own reader, comparing every value and dtype.</p></div><pre class="preview" tabindex="0" role="region" aria-label="The input, as CSV">${escape(orders)}</pre></div></div><p class="status fr-status" role="status"></p>`;
 const formats = chapter(
   "formats",
-  `Every reader and writer is Rust code, with no Python involved, and thirteen of them run right here in your browser.`,
+  `Every reader and writer is Rust, with no Python involved, and ${ioRun.length} of them run right here in your browser.`,
   `${beat(
     "roundtrip",
     "Round trip",
     `Write it, read it back, <em class="g">compare every cell</em>.`,
-    "One press loads the IO engine, writes a frame in 13 formats and reads 11 of them back.",
-    `${flow("How the figure round-trips a format", [
-      ["The frame", "twelve orders, five columns, one missing value"],
-      ["Write", "with FrankenPandas' writer for the format"],
-      ["Read back", "with FrankenPandas' own reader"],
-      ["Compare", "every value and every dtype, column by column"],
-    ])}<div class="fig formats reveal" data-figure="formats">${figHead("One frame, through 13 formats and back", "On request")}${needsJs("The formats figure")}</div>`,
+    `One press loads the IO engine, writes a frame in ${ioRun.length} formats and reads ${readsBack} of them back.`,
+    `<div class="fig formats reveal" data-figure="formats">${figHead(`One frame, through ${ioRun.length} formats and back`, "On request")}${needsJs("The formats figure")}${frFig}</div>`,
   )}
-${beat("format-list", "Coverage", `What pandas reads, <em class="g">read in Rust</em>.`, "What the library reads and writes, and what this page round-trips.", `<div class="formats-list reveal" role="table" aria-label="File formats"><div class="fl-row fl-head" role="row"><span role="columnheader">format</span><span role="columnheader">library</span><span role="columnheader">on this page</span><span role="columnheader">notes</span></div>${formatRows.map(([f, rw, here, note]) => `<div class="fl-row" role="row"><b role="cell">${f}</b><span role="cell" class="rw">${rw}</span><span role="cell" class="here">${here || "–"}</span><span role="cell" class="note">${note}</span></div>`).join("")}</div>`)}`,
+${beat("format-list", "Coverage", `What pandas reads, <em class="g">read in Rust</em>.`, "Every format the library reads and writes, around the frame they load into. The ones marked here run in this tab.", `<div class="fig fh reveal">${figHead(`${formatList.length} formats, one DataFrame`, "From the source")}<div class="fh-wrap">${hub.svg}</div>${hub.tiles}<p class="fh-legend" aria-hidden="true"><span class="fh-lg r">read into the frame</span><span class="fh-lg w">written from it</span><span class="fh-lg here">runs in this tab</span></p></div>`)}`,
   [["roundtrip", "Round-trip every format"], ["format-list", "The full list"]],
 );
 
 /* ---------- 08 Engine ---------- */
+// Three drawings of the engine's insides, each from the crate it shows.
+const ieBitmap = bitmapArt();
+const iePaths = groupPathsArt();
+const ieSimd = simdArt();
 const engine = chapter(
   "engine",
   `Types and columns at the bottom, indexes and frames above them, then joins, groupby and expressions, with IO and the Python binding at the edges.`,
@@ -483,28 +506,57 @@ const engine = chapter(
     `Each block's area is its lines of Rust under <code>src/</code>, ${n(totalLines)} in all, coloured by the layer it belongs to.`,
     `<div class="fig engine-fig reveal">${figHead(`${facts.crates} crates by lines of Rust`, "From the source")}<div class="crate-wrap">${crateMap()}</div>${crateList()}<p class="legend crate-legend"><span class="lg l-store">types and storage</span><span class="lg l-core">frames, indexes, operations</span><span class="lg l-edge">IO, binding, facade</span><span class="lg l-proof">tests, benchmarks, policy</span></p></div>`,
   )}
-${beat("inside", "Inside the engine", `Fast from <em class="g">the column up</em>.`, "", `<div class="cards three reveal"><article class="card ico" data-tone="gold">${icon("grid")}<h3>Columns with a validity bitmap</h3><p>Values in one contiguous typed buffer, missingness in a separate bitmap: arithmetic runs over plain values, and nulls are a mask.</p></article><article class="card ico" data-tone="gold">${icon("bolt")}<h3>Three groupby paths, one answer</h3><p>Dense integer keys, an arena path and a hash-map fallback, each picked for the data, and property tests that check they agree.</p></article><article class="card ico" data-tone="gold">${icon("shield")}<h3>SIMD where it pays</h3><p><code>fp-dot-kernel</code> uses AVX2 and FMA for f64 kernels, chosen at run time. Everything else stays portable, down to WebAssembly.</p></article></div>`)}`,
+${beat("inside", "Inside the engine", `Fast from <em class="g">the column up</em>.`, "", `<div class="cards three ie reveal"><article class="card art" data-tone="gold"><div class="art-box ie-box">${ieBitmap.svg}</div><h3>A buffer and a bitmap</h3><p>Values sit in one typed buffer and gaps in a bitmap beside it, so arithmetic runs over plain numbers. Counting the valid masses of all ${ieBitmap.rows} penguins takes ${ieBitmap.words} popcounts.</p></article><article class="card art" data-tone="gold"><div class="art-box ie-box">${iePaths.svg}</div><h3>Three groupby paths, one answer</h3><p>Compact integer keys index a flat array, bounded work runs in an arena, and anything else goes to a hash map. Tests hold all three to the same result.</p></article><article class="card art" data-tone="gold"><div class="art-box ie-box">${ieSimd.svg}</div><h3>${ieSimd.lanes} lanes in one instruction</h3><p><code>fp-dot-kernel</code> is the one crate built with AVX2 and FMA, and runs only when the CPU reports both. The baseline path covers every other machine, down to WebAssembly.</p></article></div>`)}`,
   [["crates", "The crate map"], ["inside", "Inside the engine"]],
 );
 
 /* ---------- 09 Start ---------- */
-const rustSnippet = `use frankenpandas::prelude::*;
+// The README's own quick example, with the output the README prints for it.
+const readmeExample = Boolean(quickExample.csv && quickExample.out.length);
+const rustSnippet = readmeExample
+  ? `use frankenpandas::prelude::*;
+
+let df = read_csv_str("${quickExample.csv}")?;
+let adults = df.query("age > 28")?;
+let summary = adults.groupby(&["city"])?.agg_named(&[
+    ("avg_age", "age", "mean"),
+    ("count", "age", "count"),
+])?;
+println!("{}", summary);`
+  : `use frankenpandas::prelude::*;
 
 let df = read_csv_str("city,age\\nNYC,30\\nLA,25\\nNYC,35")?;
 let adults = df.query("age > 28")?;
-let summary = adults
-    .groupby(&["city"])?
-    .agg_named(&[("avg_age", "age", "mean"), ("count", "age", "count")])?;
-println!("{summary}");`;
+println!("{}", adults);`;
 const pySnippet = `import frankenpandas as pd
 
 df = pd.read_csv("orders.csv")
 df.groupby("region")["units"].sum()`;
+/** Colours a snippet for the install cards: strings, numbers, keywords and calls. */
+function insHl(src: string, keywords: string[]) {
+  return src.replace(/("(?:[^"\\]|\\.)*")|(\b\d+(?:\.\d+)?\b)|([A-Za-z_]\w*)(?=\s*[(!])|([A-Za-z_]\w*)|([^"\w]+)/g, (_, str, num, call, word, rest) =>
+    str ? `<span class="s">${escape(str)}</span>`
+    : num ? `<span class="nu">${num}</span>`
+    : call ? (keywords.includes(call) ? `<span class="kw">${call}</span>` : `<span class="m">${call}</span>`)
+    : word ? (keywords.includes(word) ? `<span class="kw">${word}</span>` : escape(word))
+    : escape(rest),
+  );
+}
+const insCode = (src: string, html: string, label: string, cls = "") =>
+  `<div class="code ins-code${cls}"><pre tabindex="0" role="region" aria-label="${escape(label)}"><code>${html}</code></pre><button class="copy" type="button" data-copy="${escape(src)}" aria-label="Copy the ${escape(label.toLowerCase())}">${icon("copy")}<span>Copy</span></button></div>`;
+const insCmd = (cmd: string, label: string) => insCode(cmd, `<span class="ins-ps" aria-hidden="true">$ </span>${escape(cmd)}`, label, " ins-cmd");
+const insHead = (name: string, pill: string, where: string) =>
+  `<div class="ins-head"><span class="ins-dots" aria-hidden="true"><i></i><i></i><i></i></span><h3>${name} <span class="pill${pill}">v${facts.version}</span></h3><span class="ins-where">${where}</span></div>`;
 const start = chapter(
   "start",
   `Add the crate to a Rust project, or install the Python package and keep the pandas code you already have.`,
-  `${beat("install", "Install", `Two ways in, <em class="g">one engine</em>.`, "", `<div class="install reveal"><article class="card" data-tone="lime"><h3>Rust <span class="pill">v${facts.version}</span></h3>${code("cargo add frankenpandas", "the cargo command")}<p>Builds on the pinned nightly (<code>nightly-2026-08-31</code>) for portable SIMD. SQLite is built in; PostgreSQL, MySQL and HDF5 are a feature flag away.</p>${code(rustSnippet, "the Rust example")}<p class="links"><a href="https://crates.io/crates/frankenpandas">crates.io</a><a href="https://docs.rs/frankenpandas">docs.rs</a></p></article><article class="card" data-tone="pink"><h3>Python <span class="pill py">v${facts.version}</span></h3>${code("pip install frankenpandas", "the pip command")}<p>pandas' top-level names and DataFrame, Series and Index methods, checked by ${n(facts.pytest.tests)} differential tests. Wheels for CPython 3.13 on Linux x86-64 and aarch64.</p>${code(pySnippet, "the Python example")}<p class="links"><a href="https://pypi.org/project/frankenpandas/">PyPI</a><a href="${blob("README.md")}">README</a></p></article></div>`)}
-<nav class="docs reveal" aria-label="Project documents"><a href="${repo}"><b>GitHub</b><span>source, issues, releases</span></a><a href="${blob("README.md")}"><b>README</b><span>the full tour, from architecture to the migration guide</span></a><a href="https://docs.rs/frankenpandas"><b>docs.rs</b><span>the API reference, crate by crate</span></a><a href="${blob("artifacts/perf/SCORECARD.md")}"><b>SCORECARD.md</b><span>every certified benchmark lane</span></a></nav>`,
+  `${beat(
+    "install",
+    "Install",
+    `Two ways in, <em class="g">one engine</em>.`,
+    "",
+    `<div class="install reveal"><article class="card ins-card" data-tone="lime">${insHead("Rust", "", "crates.io")}${insCmd("cargo add frankenpandas", "Cargo command")}${insCode(rustSnippet, insHl(rustSnippet, ["use", "let", "fn", "mut"]), "Rust example")}${readmeExample ? `<div class="ins-out"><span class="ins-out-l">prints</span><pre tabindex="0" role="region" aria-label="What the Rust example prints">${escape(quickExample.out.join("\n"))}</pre></div>` : ""}<ul class="ins-chips" aria-label="Build notes">${toolchain ? `<li>pinned <code>${escape(toolchain)}</code>, for portable SIMD</li>` : ""}<li>SQLite built in</li><li>PostgreSQL, MySQL, HDF5 as features</li></ul><p class="links"><a href="https://crates.io/crates/frankenpandas">crates.io</a><a href="https://docs.rs/frankenpandas">docs.rs</a></p></article><article class="card ins-card" data-tone="pink">${insHead("Python", " py", "PyPI")}${insCmd("pip install frankenpandas", "pip command")}${insCode(pySnippet, insHl(pySnippet, ["import", "as", "from"]), "Python example")}<p class="ins-p">pandas' top-level names and its DataFrame, Series and Index methods, so the code you have keeps working.</p><div class="ins-meter"><p><b>${n(checked)}</b> of ${n(coverage.total)} pandas API names checked against pandas ${coverage.pandas}</p><div class="ins-bar" aria-hidden="true"><i style="--w:${(coverage.live / coverage.total).toFixed(4)}"></i><i class="pk" style="--w:${(coverage.packet / coverage.total).toFixed(4)}"></i></div></div><ul class="ins-chips" aria-label="Package notes"><li><b>${n(facts.pytest.tests)}</b> differential tests against pandas</li><li>CPython 3.13 wheels</li><li>Linux x86-64 and aarch64</li></ul><p class="links"><a href="https://pypi.org/project/frankenpandas/">PyPI</a><a href="${blob("README.md")}">README</a></p></article></div><div class="ins-cta reveal"><a class="btn go" href="${repo}">${icon("star")}Star on GitHub</a><a class="btn ghost" href="${blob("README.md")}">Read the README${icon("right")}</a><a class="btn ghost" href="https://docs.rs/frankenpandas">API reference${icon("right")}</a><a class="btn ghost" href="${blob("artifacts/perf/SCORECARD.md")}">Benchmark scorecard${icon("right")}</a></div>`,
+  )}`,
 );
 
 /**

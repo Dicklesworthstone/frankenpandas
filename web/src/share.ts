@@ -56,7 +56,9 @@ const grads: Record<string, string> = {
 };
 
 /** The art: a figure photographed from the page at a given viewport width, or an SVG drawn here. */
-type Art = { selector: string; vw: number; prepare?: (page: Page) => Promise<void> } | { svg: string };
+/** `focus` is the part of a figure wider than the card's art that stays in the picture (CSS
+ * object-position; the left edge by default). */
+type Art = { selector: string; vw: number; focus?: string; prepare?: (page: Page) => Promise<void> } | { svg: string };
 interface Card {
   id: string;
   tone: string;
@@ -132,7 +134,7 @@ const cards: Card[] = [
     kicker: "06 · Safety and policy",
     title: chapters[5]!.title,
     facts: [`no unsafe in ${facts.forbidUnsafe} crates`, "strict or hardened"],
-    art: { selector: ".fig.safety", vw: 900 },
+    art: { selector: ".fig.ug", vw: 1100 },
   },
   {
     id: "formats",
@@ -140,7 +142,7 @@ const cards: Card[] = [
     kicker: "07 · Input and output",
     title: chapters[6]!.title,
     facts: ["14+ formats", "no Python involved"],
-    art: { selector: ".fig.formats", vw: 900, prepare: click(".fig.formats .btn.go", 9000) },
+    art: { selector: ".fig.fh", vw: 1100, focus: "62% top" },
   },
   {
     id: "engine",
@@ -209,7 +211,7 @@ h1 code{font:inherit;font-family:Mono;font-size:.78em;letter-spacing:-.04em}
 .og-facts{display:flex;gap:8px;flex-wrap:wrap}
 .og-facts span{display:inline-flex;align-items:center;gap:9px;font:500 14.5px/1 Mono;padding:10px 13px;border-radius:999px;border:1px solid rgb(255 255 255 / .14);background:rgb(5 6 13 / .82);color:#dfe1f2}
 .og-facts span::before{content:"";width:7px;height:7px;border-radius:50%;background:${tone};box-shadow:0 0 10px ${tone}}
-.og-url{position:absolute;right:26px;top:24px;z-index:3;font:500 15px/1 Mono;color:rgb(223 225 242 / .9);background:rgb(5 6 13 / .85);border:1px solid rgb(255 255 255 / .12);padding:9px 12px;border-radius:10px}
+.og-url{position:absolute;right:26px;bottom:28px;z-index:3;font:500 15px/1 Mono;color:rgb(223 225 242 / .9);background:rgb(5 6 13 / .85);border:1px solid rgb(255 255 255 / .12);padding:9px 12px;border-radius:10px}
 .og-bar{position:absolute;left:0;right:0;bottom:0;height:6px;z-index:3;background:linear-gradient(90deg,#b8f442,#6cc8ff 50%,#ff5aa8)}
 </style></head><body><div class="og-bg"></div><div class="og-grid"></div>
 ${home ? `<div class="og-stage"><div class="og-panel">${art}</div></div><div class="og-scrim"></div>` : `<div class="og-art">${art}</div>`}
@@ -252,7 +254,7 @@ async function photograph(page: Page, c: Card, art: Extract<Art, { selector: str
   });
   const wanted = c.id === "home" ? box.height : Math.min(box.height, box.width / (ART_W / 630));
   const png = await page.screenshot({ type: "png", fullPage: true, clip: { ...box, height: wanted } });
-  return `<img src="data:image/png;base64,${Buffer.from(png).toString("base64")}" alt="">`;
+  return `<img src="data:image/png;base64,${Buffer.from(png).toString("base64")}" alt=""${art.focus ? ` style="object-position:${art.focus}"` : ""}>`;
 }
 
 const browser = await chromium.launch({ executablePath: chrome });
