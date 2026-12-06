@@ -4,18 +4,40 @@
 import { abba, apiMap, crateList, crateMap, funnel, missingness, sparkline, spread } from "./diagrams";
 import { formatGrid, frameAnatomy, groupbyArt, jobBrowser, jobDeps, jobLedger, jobService, jobSpeed, jobVerify, lineageArt, queryTree, readmeCount, surfaceBars, surfaceCount, valueTypes, type Milestone, type Stream } from "./diagrams";
 import { coverage, crateLines, facts, n } from "./facts";
-import { chart, fmtRatio, type Bench } from "./figures/_speedchart";
+import { fmtRatio, raceHtml, speedHtml, type Bench } from "./figures/_speedchart";
 import { blob, repo } from "./layout";
 import { escape, icon, md } from "./parts";
 import { selectPackets } from "./packets";
 import { labDatasets, penguins } from "./samples";
 // Chapters 01–05.
 import { bestLanes, claimsGraph, discCards, dtypeArt, fuzzLoop, receiptArt } from "./diagrams";
-import { arcStage } from "./figures/_arcs";
-import { alignPresets } from "./samples";
+import { alignHtml, type AlignReply } from "./figures/_arcs";
 // Chapters 06–09.
 import { bitmapArt, crateDeps, crateGraph, formatHub, groupPathsArt, ioRun, policyFlow, quickExample, runtimeOdds, simdArt, supplyChain, toolchain, type HubFormat } from "./diagrams";
 import { orders } from "./samples";
+// The live figures' first states, drawn with the figures' own markup functions.
+import { labHtml, playHtml, type LabReply, type PlayReply } from "./figures/_lab";
+import { nullsHtml, type Logic } from "./figures/_nulls";
+import { boardHtml, proofHtml, type Packet, type Replay } from "./figures/_proof";
+import { safetyHtml } from "./figures/_safety";
+import { scaleHtml, type Scale } from "./figures/_scale";
+import type { Out } from "./figures/_table";
+
+/**
+ * The engine's answers to each live figure's first request, computed by the build (build.ts) with
+ * the same engine the page runs, so each figure is drawn in its first state from the first paint.
+ */
+export interface Firsts {
+  lab: LabReply;
+  play: Out & PlayReply;
+  align: AlignReply;
+  logic: Logic;
+  replay: Replay;
+  /** The million-row figure's two starts: a phone's, and everywhere else's. */
+  scale: { phone: Scale; desk: Scale };
+  /** fp-runtime's decision for the safety figure's first inputs, and the record it wrote. */
+  decide: { action: string; ledger: { cards: string[] } };
+}
 
 const bench = facts.bench as unknown as Bench & typeof facts.bench;
 const gm = fmtRatio(bench.overall_geomean);
@@ -276,7 +298,7 @@ const box = `<section class="box" id="box" aria-labelledby="box-h"><div class="w
 </div></div></section>`;
 
 /* ---------- 01 Try it ---------- */
-const run = chapter(
+const run = (first: Firsts) => chapter(
   "run",
   `The FrankenPandas engine, compiled to WebAssembly, analyzes real tables in this tab: Antarctic penguins, its own benchmark results, or a CSV you drop in, which never leaves your machine.`,
   `${beat(
@@ -284,20 +306,20 @@ const run = chapter(
     "Data lab",
     `Press play, <em class="g">or bring your own CSV</em>.`,
     "",
-    `<div class="fig lab reveal" data-figure="lab">${figHead(`The data lab: ${labCount} analyses, or your own file`, "Live")}${needsJs("The data lab")}</div>`,
+    `<div class="fig lab reveal" data-figure="lab">${figHead(`The data lab: ${labCount} analyses, or your own file`, "Live")}${needsJs("The data lab")}${labHtml(first.lab)}</div>`,
   )}
 ${beat(
   "write",
   "Playground",
   `Your own line of pandas, <em class="g">on four tables</em>.`,
   `<code>penguins</code>, <code>lanes</code>, <code>df</code> and <code>regions</code> are loaded, and a file you drop in the lab becomes <code>data</code>. Every call goes to the Rust API.`,
-  `<div class="fig play" id="play" data-figure="play">${figHead("Write a line, run it on the engine", "Interactive")}${needsJs("The playground")}</div><ul class="facts-row reveal"><li><b>2</b><span>real datasets, analyzed by the real engine</span></li><li><b>8</b><span>plot kinds, drawn as SVG by FrankenPandas itself</span></li><li><b>0</b><span>bytes uploaded: your file and every result stay in this tab</span></li></ul>`,
+  `<div class="fig play" id="play" data-figure="play">${figHead("Write a line, run it on the engine", "Interactive")}${needsJs("The playground")}${playHtml(first.play)}</div><ul class="facts-row reveal"><li><b>2</b><span>real datasets, analyzed by the real engine</span></li><li><b>8</b><span>plot kinds, drawn as SVG by FrankenPandas itself</span></li><li><b>0</b><span>bytes uploaded: your file and every result stay in this tab</span></li></ul>`,
 )}`,
   [["lab", "The data lab"], ["write", "Write your own line"]],
 );
 
 /* ---------- 02 Align ---------- */
-const align = chapter(
+const align = (first: Firsts) => chapter(
   "align",
   `In pandas, <code>a + b</code> pairs rows by label, not position. FrankenPandas plans that pairing before it touches any data.`,
   `${beat(
@@ -305,7 +327,7 @@ const align = chapter(
     "The alignment plan",
     `A plan first, <em class="g">then the arithmetic</em>.`,
     "Each arc is the engine's own alignment plan. A label with no partner gives NaN, and a repeated label meets every match. Edit either side.",
-    `<div class="fig align reveal" data-figure="align">${figHead("a + b, aligned by FrankenPandas in this tab", "Interactive")}${arcStage(alignPresets[0]!.left, alignPresets[0]!.right)}${needsJs("The alignment figure")}</div>`,
+    `<div class="fig align reveal" data-figure="align">${figHead("a + b, aligned by FrankenPandas in this tab", "Interactive")}${alignHtml(first.align)}${needsJs("The alignment figure")}</div>`,
   )}
 ${beat("witness", "Fidelity", `Faithful to the dtype, <em class="g">with a receipt</em>.`, "", `<div class="cards two reveal"><article class="card art" data-tone="sky">${dtypeArt()}<h3>Down to the dtype</h3><p>On pandas ${facts.pandas}, <code>Int64</code> × <code>int64</code> gives <code>Float64</code> or <code>Int64</code>, depending on which side lacks the label. FrankenPandas matches both.</p></article><article class="card art" data-tone="sky">${receiptArt()}<h3>A receipt for every operation</h3><p>With a ledger attached, each operation leaves a witness: what ran, how it aligned, and a fingerprint of every index. The figure above writes one per edit.</p></article></div>`)}`,
   [["plan", "Align two Series"], ["witness", "Dtypes and the ledger"]],
@@ -319,7 +341,7 @@ const kinds: [string, string, string][] = [
   ["datetime64, timedelta64", "NaT", "NaT"],
   ["string, category", "&lt;NA&gt;, NaN", "NullKind::Null"],
 ];
-const missing = chapter(
+const missing = (first: Firsts) => chapter(
   "missing",
   `NaN, NaT and NA keep their pandas meanings, nullable logic is three-valued, and missingness lives in a bitmap: 64 rows to a word, counted with one popcount.`,
   `${beat(
@@ -334,7 +356,7 @@ ${beat(
   "Three-valued logic",
   `NA where pandas says NA, <em class="g">one bit per row</em>.`,
   "Kleene logic from the engine, and a column you can toggle: its validity bits, sum and mean update as you click.",
-  `<div class="fig missing reveal" data-figure="nulls">${figHead("Toggle a value missing", "Interactive")}${needsJs("The missing-data figure")}</div>`,
+  `<div class="fig missing reveal" data-figure="nulls">${figHead("Toggle a value missing", "Interactive")}${needsJs("The missing-data figure")}${nullsHtml(first.logic)}</div>`,
 )}
 ${beat(
   "kinds",
@@ -349,9 +371,7 @@ ${beat(
 /* ---------- 04 Proof ---------- */
 const discHref = blob("crates/fp-conformance/DISCREPANCIES.md");
 const claims = claimsGraph();
-/** The replay board, in place from the first paint: one square per packet, lit as each replays. */
-const board = `<div class="board" data-board><p class="board-n"><b data-ok>0</b><span>of ${offered} packets<br>match pandas</span></p><div class="squares" aria-hidden="true">${`<span class="sq"></span>`.repeat(offered)}</div><p class="board-l" data-tally>Every packet replays once when this comes into view.</p></div>`;
-const proof = chapter(
+const proof = (first: Firsts) => chapter(
   "proof",
   `The reference is pandas ${facts.pandas} itself: CI replays all ${n(facts.packets)} conformance packets against live pandas daily and on every pull request.`,
   `<ul class="stats small reveal" aria-label="Conformance in numbers"><li data-tone="pink"><b>${n(facts.packets)}</b><strong>packet files</strong><span>${n(facts.packetIds)} packet ids, strict and hardened</span></li><li data-tone="pink"><b>${n(facts.operations)}</b><strong>operations</strong><span>distinct operations the packets cover</span></li><li data-tone="gold"><b>${n(coverage.liveTests)}</b><strong>live differential tests</strong><span>each runs FrankenPandas and pandas side by side</span></li><li data-tone="sky"><b>${n(facts.pytest.tests)}</b><strong>Python tests</strong><span>that diff the binding against pandas</span></li></ul>
@@ -360,7 +380,8 @@ ${beat(
   "Replay",
   `${offered} packets, <em class="g">replayed in this tab</em>.`,
   "Each packet holds inputs, an operation and the answer pandas gave. The engine reruns it here and compares every cell.",
-  `<div class="fig proof reveal" data-figure="proof">${figHead("Replay the conformance packets", "Live")}${board}${needsJs("The replay")}</div>`,
+  // The replay board (one square per packet, lit as each replays), then the first packet, replayed.
+  `<div class="fig proof reveal" data-figure="proof">${figHead("Replay the conformance packets", "Live")}${boardHtml(offered)}${needsJs("The replay")}${proofHtml(selectPackets() as Packet[], first.replay, facts.pandas)}</div>`,
 )}
 ${beat("further", "Beyond pandas", `Where it goes <em class="g">further than pandas</em>.`, "Where pandas' own answer is off, FrankenPandas gives the right one and writes the difference down.", `<div class="reveal">${discCards(facts.pandas, discHref)}</div>`)}
 ${beat(
@@ -382,7 +403,7 @@ const bestByCat = Object.keys(bench.categories)
 const catGeo = Object.fromEntries(Object.entries(bench.categories).map(([k, v]) => [k, v.geomean]));
 const host = bench.hosts[0]!;
 const spreadInfo = spread(bench.lanes.map((l) => l.ratio));
-const speed = chapter(
+const speed = (first: Firsts) => chapter(
   "speed",
   `A ${gm} geometric-mean speedup over pandas across ${bench.certified_lanes} certified lanes, and ${fmtRatio(bench.single_thread.geomean)} with both libraries on one thread.`,
   `${beat(
@@ -390,14 +411,14 @@ const speed = chapter(
     "Live in this tab",
     `A million rows, <em class="g">in your browser</em>.`,
     "A million orders built inside WebAssembly, then grouped, sorted, filtered, joined and summarized, in a worker.",
-    `<div class="fig scale" data-figure="scale">${figHead("A million orders, built and processed in a worker", "Live")}${needsJs("The million-row figure")}</div>`,
+    `<div class="fig scale" data-figure="scale">${figHead("A million orders, built and processed in a worker", "Live")}${needsJs("The million-row figure")}${scaleHtml(first.scale.phone, first.scale.desk)}</div>`,
   )}
 ${beat(
   "race",
   "Head to head",
   `pandas and FrankenPandas, <em class="g">on one clock</em>.`,
   "Real medians from the scorecard, with pandas' time stretched to a few seconds and FrankenPandas on the same scale.",
-  `<div class="fig race" data-figure="race">${figHead("Pick a race", "Real timings")}${needsJs("The race")}</div>`,
+  `<div class="fig race" data-figure="race">${figHead("Pick a race", "Real timings")}${needsJs("The race")}${raceHtml(bench)}</div>`,
 )}
 ${beat(
   "method",
@@ -412,7 +433,7 @@ ${beat(
   "Scorecard",
   `${bench.certified_lanes} certified lanes, <em class="g">on one chart</em>.`,
   "One dot per lane, placed by its speedup. Select one for its timings and confidence interval.",
-  `<div class="fig speed reveal" data-figure="speed">${figHead("Every certified lane", "Interactive")}<div class="chart-wrap" data-chart>${chart(bench, false)}</div><div class="lane-detail" data-detail aria-live="polite"><p class="muted">Select a dot to see a lane's timings and confidence interval.</p></div></div>`,
+  `<div class="fig speed reveal" data-figure="speed">${figHead("Every certified lane", "Interactive")}${speedHtml(bench)}</div>`,
 )}
 ${beat("wins", "Biggest wins", `Faster in every category, <em class="g">up to ${fmtRatio(bestByCat[0]!.ratio)}</em>.`, `All ${bestByCat.length} categories beat pandas on their geometric mean. Here is the fastest lane in each, on a log scale.`, `<div class="wins reveal"><article class="card bl-card" data-tone="lime"><h3>The best lane in every category</h3>${bestLanes(bestByCat, catGeo)}</article><article class="card sp-card" data-tone="lime"><div class="sp-pic"><h3>Half the lanes run <b>${spreadInfo.q1} to ${spreadInfo.q3}</b> faster</h3>${spreadInfo.html}</div><div class="sp-txt"><p>The median certified lane is ${spreadInfo.med} faster than pandas. At the top, ${bestByCat[0]!.workload.startsWith("df_transpose") ? "a lazy transpose reads one column without building the rest" : `<code>${escape(bestByCat[0]!.workload)}</code> runs`}, ${fmtRatio(bestByCat[0]!.ratio)} faster.</p><p class="muted">Measured on an ${escape(host.cpu.replace(/ \d+-Cores$/, ""))} (${host.physical_cores} cores, Linux ${escape(host.kernel.replace(/-generic$/, ""))}); the newest row is dated ${bench.newest_row}.</p></div></article></div>`)}`,
   [["million", "A million rows, live"], ["race", "Head to head"], ["method", "How a lane earns a number"], ["lanes", "Every certified lane"], ["wins", "The biggest wins"]],
@@ -424,7 +445,7 @@ const ugShield = `<svg class="ug-ico" viewBox="0 0 24 24" aria-hidden="true"><pa
 const ugStats = `<dl class="ug-stats"><div><dt>crates with <code>#![forbid(unsafe_code)]</code></dt><dd><b>${crateDeps.stamp.size}</b><span>of ${crateDeps.names.length}</span></dd></div><div><dt>dependency edges, read from each <code>Cargo.toml</code></dt><dd><b>${crateDeps.edges.length}</b></dd></div><div><dt>Tokio crates in <code>Cargo.lock</code></dt><dd><b>${supplyChain.inLock}</b></dd></div></dl>`;
 const ugGate = `<div class="ug-gate"><div class="ug-gate-h">${ugShield}<div><p class="ug-gate-t">The supply-chain gate</p><p class="ug-gate-d">A test fails the build if any of these enters <code>Cargo.lock</code>, and checks that CI audits every dependency. <a href="${blob(supplyChain.file)}#L${supplyChain.line}">Read the test</a></p></div></div><ul class="ug-ban" aria-label="Crates the test keeps out of Cargo.lock">${supplyChain.banned.map((b) => `<li><s>${escape(b)}</s></li>`).join("")}</ul><ul class="ug-scan" aria-label="What CI runs">${supplyChain.scans.map((c) => `<li><code>${escape(c)}</code></li>`).join("")}</ul></div>`;
 const policy = policyFlow();
-const safety = chapter(
+const safety = (first: Firsts) => chapter(
   "safety",
   `Every one of the ${facts.forbidUnsafe} crates forbids unsafe code. Strict mode reproduces pandas exactly; hardened mode adds bounded repairs and records every decision.`,
   `${beat(
@@ -446,7 +467,7 @@ ${beat(
   "Try the rule",
   `Evidence in, <em class="g">a decision out</em>.`,
   "Change what the runtime knows and watch it price allow, repair and reject.",
-  `<div class="fig safety reveal" data-figure="safety">${figHead("Change the evidence, watch the decision", "Interactive")}${needsJs("The decision figure")}</div>`,
+  `<div class="fig safety reveal" data-figure="safety">${figHead("Change the evidence, watch the decision", "Interactive")}${needsJs("The decision figure")}${safetyHtml(first.decide.ledger.cards[0] ?? "", first.decide.action)}</div>`,
 )}`,
   [["unsafe", "No unsafe code"], ["guarantees", "The rule for the unknown"], ["decide", "Try the rule"]],
 );
@@ -560,9 +581,10 @@ const start = chapter(
 );
 
 /**
- * `sameOut` is the table the engine returned for `sameCode` at build time, and `coreBytes` the
- * size of the core engine as a browser downloads it (brotli).
+ * `sameOut` is the table the engine returned for `sameCode` at build time, `coreBytes` the size of
+ * the core engine as a browser downloads it (brotli), and `first` the engine's answers to the live
+ * figures' first requests.
  */
-export function home(sameOut: string, coreBytes: number) {
-  return hero() + why(sameOut, coreBytes) + box + run + align + missing + proof + speed + safety + formats + engine + start;
+export function home(sameOut: string, coreBytes: number, first: Firsts) {
+  return hero() + why(sameOut, coreBytes) + box + run(first) + align(first) + missing(first) + proof(first) + speed(first) + safety(first) + formats + engine + start;
 }

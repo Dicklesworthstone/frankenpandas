@@ -1,6 +1,8 @@
 // The scorecard as one picture: every certified lane is a dot on a log axis of pandas time ÷
-// FrankenPandas time, one row per category. Pure string output, so the build can draw it into the
-// page and the figure can redraw it in the browser.
+// FrankenPandas time, one row per category; with it, the rest of the speed chapter's two scorecard
+// figures: the chart's filter and one lane's details, and the head-to-head race. Pure string
+// output, so the build draws both figures into the page and the figures redraw them in the browser.
+import { esc, segmentedHtml } from "./lib";
 
 export interface Lane {
   category: string;
@@ -78,7 +80,11 @@ function swarm(xs: { x: number; i: number }[], r: number, band: number) {
   return placed;
 }
 
-export function chart(bench: Bench, only1v1: boolean, narrow = false): string {
+/**
+ * The chart, wide or narrow (phones). Both are drawn into the page and CSS shows the one for the
+ * width, so each has its own ids. `selected` marks a lane's dot.
+ */
+export function chart(bench: Bench, only1v1: boolean, narrow = false, selected: number | null = null): string {
   const g = narrow ? NARROW : WIDE;
   const { W, LEFT, RIGHT, TOP, ROW } = g;
   const x = xOf(g);
@@ -88,7 +94,8 @@ export function chart(bench: Bench, only1v1: boolean, narrow = false): string {
   // On the narrow canvas the dots are smaller and the rows taller, so the swarm has room to spread.
   const r = narrow ? 3.4 : 4.6;
   const band = narrow ? 13 : 15;
-  let svg = `<svg class="speed-svg${narrow ? " narrow" : ""}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="speed-title speed-desc"><title id="speed-title">Certified benchmark lanes, pandas time divided by FrankenPandas time</title><desc id="speed-desc">${only1v1 ? `${bench.single_thread.lanes} lanes where both ran on one thread` : `${bench.certified_lanes} certified lanes`}, one dot each, grouped by category on a log scale. Right of the 1× line FrankenPandas is faster. Geometric mean ${fmtRatio(overall)}.</desc>`;
+  const id = narrow ? "-n" : "";
+  let svg = `<svg class="speed-svg${narrow ? " narrow" : ""}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="speed-title${id} speed-desc${id}"><title id="speed-title${id}">Certified benchmark lanes, pandas time divided by FrankenPandas time</title><desc id="speed-desc${id}">${only1v1 ? `${bench.single_thread.lanes} lanes where both ran on one thread` : `${bench.certified_lanes} certified lanes`}, one dot each, grouped by category on a log scale. Right of the 1× line FrankenPandas is faster. Geometric mean ${fmtRatio(overall)}.</desc>`;
   // The side of the 1× line where FrankenPandas is faster, lit.
   svg += `<rect class="fast-zone" x="${x(1)}" y="${TOP - 14}" width="${W - RIGHT - x(1)}" height="${cats.length * ROW + 14}"/>`;
   for (const t of ticks) {
@@ -108,9 +115,118 @@ export function chart(bench: Bench, only1v1: boolean, narrow = false): string {
     svg += `<line class="cat-gm" x1="${x(row.g!)}" x2="${x(row.g!)}" y1="${cy - band}" y2="${cy + band}"/>`;
     for (const p of swarm(row.lanes.map(({ l, i }) => ({ x: x(l.ratio), i })), r, band)) {
       const l = bench.lanes[p.i]!;
-      svg += `<circle class="dot${l.ratio < 1 ? " loss" : ""}${l.stale ? " stale" : ""}" data-i="${p.i}" cx="${p.x.toFixed(1)}" cy="${(cy + p.y).toFixed(1)}" r="${r}"><title>${l.workload} · ${l.size} · ${l.dtype}: ${fmtRatio(l.ratio)}</title></circle>`;
+      svg += `<circle class="dot${l.ratio < 1 ? " loss" : ""}${l.stale ? " stale" : ""}${p.i === selected ? " on" : ""}" data-i="${p.i}" cx="${p.x.toFixed(1)}" cy="${(cy + p.y).toFixed(1)}" r="${r}"><title>${l.workload} · ${l.size} · ${l.dtype}: ${fmtRatio(l.ratio)}</title></circle>`;
     }
     svg += `</g>`;
   });
   return svg + `</svg>`;
+}
+
+/* ---------- The scorecard figure's filter and lane details ---------- */
+/** The lanes the chart shows, slowest first, by their index in `bench.lanes`. */
+export const shownOrder = (bench: Bench, only1v1: boolean) =>
+  bench.lanes
+    .map((l, i) => ({ l, i }))
+    .filter(({ l }) => !only1v1 || sameThread(l))
+    .sort((a, b) => a.l.ratio - b.l.ratio)
+    .map(({ i }) => i);
+/** A typical lane rather than an extreme, to open on: the one nearest the overall geometric mean. */
+export function typicalLane(bench: Bench) {
+  const order = shownOrder(bench, false);
+  return order.reduce((best, i) => (Math.abs(Math.log(bench.lanes[i]!.ratio / bench.overall_geomean)) < Math.abs(Math.log(bench.lanes[best]!.ratio / bench.overall_geomean)) ? i : best), order[0]!);
+}
+
+const notes: Record<string, string> = {
+  df_transpose_materialize: "Reads one column of a lazy transpose view, without building the rest of it.",
+  df_transpose_full_materialize: "Builds every column of a full transpose. pandas keeps same-dtype columns in one 2-D block, so its transpose is a view; FrankenPandas stores columns separately.",
+  df_transpose_full_materialize_positional: "The positional variant of the full transpose.",
+};
+// A median in microseconds; the unit and decimals are chosen after rounding (999.6 µs reads 1.0 ms).
+function us(x: number | null) {
+  if (x === null) return "–";
+  if (x >= 999.5) return x >= 9950 ? `${Math.round(x / 1000)} ms` : `${(x / 1000).toFixed(1)} ms`;
+  return x >= 9.995 ? `${Math.round(x)} µs` : `${x.toFixed(2)} µs`;
+}
+const threads = (n: number | null) => (n === null ? "an unrecorded number of threads" : `${n} thread${n === 1 ? "" : "s"}`);
+
+/** One lane's timings, interval and threads, with steppers to the next slower and faster lane. */
+export function detailHtml(bench: Bench, i: number, order: number[], inert = false) {
+  const l = bench.lanes[i]!;
+  const [lo, hi] = l.ci;
+  const used = l.fp_threads === l.pd_threads ? `both on ${threads(l.fp_threads)}` : `FrankenPandas on ${threads(l.fp_threads)}, pandas on ${threads(l.pd_threads)}`;
+  const at = order.indexOf(i);
+  const stepper = (by: number, text: string, aria: string) => `<button class="chip" type="button" aria-label="${aria}" data-step="${by}"${(by < 0 ? at <= 0 : at >= order.length - 1) ? " disabled" : ""}>${text}</button>`;
+  const row = (dt: string, dd: string) => `<div><dt>${dt}</dt><dd>${esc(dd)}</dd></div>`;
+  return (
+    `<div class="ld-step"${inert ? " inert" : ""}><span>${at + 1} of ${order.length}, slowest first</span>${stepper(-1, "← slower", "Show the next slower lane")}${stepper(1, "faster →", "Show the next faster lane")}</div>` +
+    `<p class="ld-name"><code>${esc(l.workload)}</code><span>${esc(`${label(l.category)} · ${l.size} rows · ${l.dtype}`)}</span></p>` +
+    `<p class="ld-ratio ${l.ratio < 1 ? "loss" : "win"}">${fmtRatio(l.ratio)}<small>${l.ratio < 1 ? "pandas is faster" : "FrankenPandas is faster"}</small></p>` +
+    `<dl>${row("pandas, median", us(l.pd_us))}${row("FrankenPandas, median", us(l.fp_us))}${row("95% interval of the ratio", lo && hi ? `${fmtRatio(lo)} to ${fmtRatio(hi)}` : "–")}${row("threads", used)}${row("measured", l.measured)}</dl>` +
+    (notes[l.workload] ? `<p class="ld-note">${esc(notes[l.workload]!)}</p>` : "") +
+    (l.workload === "floor" && l.size === "100" ? `<p class="ld-note">At 100 rows this lane mostly measures pandas' fixed cost per call.</p>` : "")
+  );
+}
+/** Both drawings of the chart, one shown per width (home.css). */
+export const charts = (bench: Bench, only1v1: boolean, selected: number | null) => chart(bench, only1v1, false, selected) + chart(bench, only1v1, true, selected);
+
+/**
+ * The scorecard figure under its title bar as the page first shows it: the filter (inert until the
+ * figure has wired it) and the legend, the chart with the typical lane selected, and its details.
+ */
+export function speedHtml(bench: Bench) {
+  const typical = typicalLane(bench);
+  const seg = segmentedHtml("Lanes shown", [{ value: "all", label: `All ${bench.certified_lanes} lanes` }, { value: "1v1", label: `Both on one thread (${bench.single_thread.lanes})` }], "all", { inert: true });
+  const controls = `<div class="fig-controls">${seg}<p class="legend"><span class="lg win">a certified lane</span><span class="lg gm">category geomean</span></p></div>`;
+  // A named group: aria-label is not allowed on a div with no role.
+  const wrap = `<div class="chart-wrap" data-chart tabindex="0" role="group" aria-label="Benchmark chart. Use the left and right arrow keys to step through lanes from slowest to fastest, Home and End for the ends.">${charts(bench, false, typical)}</div>`;
+  return `${controls}${wrap}<div class="lane-detail" data-detail aria-live="polite">${detailHtml(bench, typical, shownOrder(bench, false), true)}</div>`;
+}
+
+/* ---------- The race ---------- */
+export interface RaceLane {
+  workload: string;
+  size: string;
+  ratio: number;
+  fp_us: number;
+  pd_us: number;
+  fp_threads: number | null;
+  pd_threads: number | null;
+  /** What it shows, in words a pandas user would use. */
+  what: string;
+}
+const picks: [string, string, string][] = [
+  ["groupby_min_str", "1M", `groupby on string keys, then min`],
+  ["series_skew", "1M", `skew of a column`],
+  ["str_len", "1M", `str.len() on a million strings`],
+  ["dt_strftime", "1M", `dt.strftime() on a million dates`],
+  ["loc_labels", "1M", `.loc lookups by label`],
+  ["json_read_records", "1M", `read_json, records orient`],
+];
+/** The races, from the scorecard's lanes. */
+export const raceLanes = (bench: { lanes: unknown[] }) =>
+  picks
+    .map(([w, s, what]) => {
+      const l = (bench.lanes as RaceLane[]).find((x) => x.workload === w && x.size === s);
+      return l ? { ...l, what } : null;
+    })
+    .filter((l): l is RaceLane => l !== null);
+/** A median, in the unit that reads best. */
+export const raceTime = (us: number) => (us >= 1e6 ? `${(us / 1e6).toFixed(2)} s` : us >= 1e3 ? `${(us / 1e3).toFixed(us >= 1e5 ? 0 : 1)} ms` : `${Math.round(us)} µs`);
+export const raceTitleHtml = (l: RaceLane) => {
+  const threads = l.fp_threads === l.pd_threads ? (l.fp_threads === 1 ? "both on one thread" : `both on ${l.fp_threads} threads`) : `FrankenPandas on ${l.fp_threads} threads, pandas on ${l.pd_threads}`;
+  return `<b>${esc(l.what)}</b><span>${esc(` · ${l.size} rows · ${threads}`)}</span>`;
+};
+export const verdictHtml = (l: RaceLane) => `<b>${fmtRatio(l.ratio)} faster</b> FrankenPandas finished in ${raceTime(l.fp_us)}; pandas took ${raceTime(l.pd_us)}. Medians from the certified scorecard.`;
+
+/**
+ * The race as the page first shows it: the races (inert until the figure has wired them), the first
+ * one's title, both bars at the start line, and the verdict's cell holding every race's verdict,
+ * hidden, so it is as tall as the longest and the finish moves nothing below it.
+ */
+export function raceHtml(bench: { lanes: unknown[] }) {
+  const lanes = raceLanes(bench);
+  const chips = `<div class="chips race-chips" role="group" aria-label="Races" inert>${lanes.map((l, i) => `<button type="button" class="chip" aria-pressed="false" data-i="${i}">${esc(`${l.workload.replace(/_/g, " ")} · ${fmtRatio(l.ratio)}`)}</button>`).join("")}</div>`;
+  const track = (name: string, cls: string) => `<div class="race-row ${cls}"><span class="race-name">${name}</span><span class="race-track"><i></i></span><b>0 ms</b></div>`;
+  const verdict = `<div class="race-verdict"><span role="status"></span>${lanes.map((l) => `<span aria-hidden="true">${verdictHtml(l)}</span>`).join("")}</div>`;
+  return `${chips}<p class="race-title">${raceTitleHtml(lanes[0]!)}</p><div class="race-board">${track("pandas 2.2.3", "pd")}${track("FrankenPandas", "fp")}</div><div class="race-foot">${verdict}<button type="button" class="btn sm ghost" inert>Race again</button></div>`;
 }

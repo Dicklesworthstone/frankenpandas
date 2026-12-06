@@ -756,6 +756,17 @@
 .status[data-kind="ok"] { color: var(--lime-2); }
 .status[data-kind="err"] { color: var(--pink); }
 .status[data-kind="wait"] { color: var(--gold); }
+/* The build draws each live figure in its first state. A line whose text only the browser can write
+   (a timing) holds that text's height from the first paint: the text, with the timing at its widest
+   (ROOM_MS, ROOM_S in figures/lib.ts), sits under the line as an invisible float that takes no
+   width, so it wraps as the real line will. */
+[data-room] { display: flow-root; }
+[data-room]::before { content: attr(data-room); float: left; width: 100%; margin-right: -100%; visibility: hidden; pointer-events: none; }
+/* Controls the build drew stay inert until the figure's script wires them; without scripts they
+   would never work, so they are not shown. */
+html:not(.js) .fig [inert]:not(.cells, .recipes) { display: none; }
+/* The replay's FrankenPandas side says "just now"; without scripts nothing ran in the tab. */
+html:not(.js) .pk-compare .pk-side + .pk-side, html:not(.js) .fig.proof .checks { visibility: hidden; }
 
 /* ---------- Tables (engine output) ---------- */
 .out { margin: 0; min-width: 0; }
@@ -933,6 +944,15 @@
 @media (max-width: 640px) { .sc-step { grid-template-columns: minmax(0, 1fr) 70px; } .sc-step .sc-bar { grid-column: 1 / -1; grid-row: 2; } .sc-step small { grid-row: 3; } }
 .sc-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px 24px; align-items: start; }
 @media (max-width: 1100px) { .sc-body { grid-template-columns: 1fr; } .sc-table { min-height: 380px; } }
+/* The build draws the figure for both starts, a phone's half million rows and a million elsewhere
+   (scale.ts picks by the same width), and each width shows its own. Until a run ends, its words and
+   its answer hold their places, unseen, under "Appears when the run finishes". */
+@media (width < 700px) { .sc-dt { display: none; } [data-room-ph]::before { content: attr(data-room-ph); } }
+@media (width >= 700px) { .sc-ph { display: none; } }
+.sc-step.idle small { visibility: hidden; }
+.sc-hold { display: grid; }
+.sc-hold > * { grid-area: 1 / 1; }
+.sc-hold > div { visibility: hidden; }
 .sc-table { min-width: 260px; }
 .sc-l { margin: 0 0 8px; font: 600 11px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--dim); }
 .sc-table .tbl { width: fit-content; max-width: 100%; }
@@ -997,10 +1017,11 @@
 .arcs .ah-r { fill: var(--text); }
 .arcs .ah-d { font: 500 15px var(--mono); letter-spacing: 0; fill: var(--dim); }
 .arcs.narrow .ah-d { font-size: 12px; }
-/* A redraw fades the answer's values in: opacity only, once per edit. */
-.live .arcs .an-r:not(.wait) .an-v { animation: arc-in 0.45s var(--ease) both; }
+/* A redraw fades the answer's values in: opacity only, once per edit. (The build's first drawing
+   already shows the answer, and stays.) */
+.arcs.fade .an-r:not(.wait) .an-v { animation: arc-in 0.45s var(--ease) both; }
 @keyframes arc-in { from { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .live .arcs .an-r .an-v { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .arcs.fade .an-r .an-v { animation: none; } }
 .align-controls { justify-content: center; margin-bottom: 4px; }
 .align-controls + .status { text-align: center; margin: 6px 0 18px; }
 .arc-error:empty { display: none; }
@@ -1278,6 +1299,9 @@ span.sq { cursor: default; }
 .chart-wrap { overflow-x: auto; border-radius: 14px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.22); }
 .speed-svg { display: block; width: 100%; min-width: 720px; height: auto; font-family: var(--mono); }
 .speed-svg.narrow { min-width: 0; }
+/* Both drawings are in the page; phones show the narrow one, every other width the wide one. */
+.speed-svg.narrow { display: none; }
+@media (max-width: 640px) { .speed-svg:not(.narrow) { display: none; } .speed-svg.narrow { display: block; } }
 .speed-svg.narrow .cat { font-size: 15px; }
 .speed-svg.narrow .cat-g { font-size: 12.5px; font-family: var(--mono); font-weight: 450; fill: var(--muted); }
 .speed-svg.narrow .zone-l { font-size: 11.5px; }
@@ -1431,32 +1455,6 @@ table.terms tr.best td:first-child code { color: var(--violet); }
 .dec-verdict .muted { margin: 6px 0 0; }
 .card-text { margin: 12px 0 0; padding: 12px 14px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line); font-size: 12.5px; line-height: 1.6; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* The decision figure builds its controls when it mounts; with scripts on, its box holds the height
-   it will need, so a reader who lands below it (a chapter page, a #link) sees nothing move. Its plot
-   scales with the column, about half a pixel of height per pixel of width once stacked, and its text
-   wraps in steps of a line; each band holds the tallest height measured in it (natural.mjs, Chrome),
-   which leaves at most a line or two of space under the status line. */
-.js .fig.safety { min-height: 928px; }
-@media (max-width: 1439px) { .js .fig.safety { min-height: min(928px, calc(587px + 23.75vw)); } }
-@media (max-width: 1199px) { .js .fig.safety { min-height: 872px; } }
-@media (max-width: 1170px) { .js .fig.safety { min-height: 903px; } }
-@media (max-width: 1120px) { .js .fig.safety { min-height: 929px; } }
-@media (max-width: 1010px) { .js .fig.safety { min-height: 970px; } }
-@media (max-width: 980px) { .js .fig.safety { min-height: calc(50vw + 978px); } }
-@media (max-width: 830px) { .js .fig.safety { min-height: calc(50vw + 1021px); } }
-@media (max-width: 670px) { .js .fig.safety { min-height: calc(50vw + 1061px); } }
-@media (max-width: 640px) { .js .fig.safety { min-height: calc(50vw + 1039px); } }
-@media (max-width: 619px) { .js .fig.safety { min-height: calc(50vw + 1083px); } }
-@media (max-width: 539px) { .js .fig.safety { min-height: calc(50vw + 1129px); } }
-@media (max-width: 519px) { .js .fig.safety { min-height: calc(50vw + 1183px); } }
-@media (max-width: 479px) { .js .fig.safety { min-height: calc(50vw + 1232px); } }
-@media (max-width: 469px) { .js .fig.safety { min-height: calc(50vw + 1308px); } }
-@media (max-width: 439px) { .js .fig.safety { min-height: calc(50vw + 1349px); } }
-@media (max-width: 419px) { .js .fig.safety { min-height: calc(50vw + 1371px); } }
-@media (max-width: 399px) { .js .fig.safety { min-height: calc(50vw + 1391px); } }
-@media (max-width: 369px) { .js .fig.safety { min-height: calc(50vw + 1468px); } }
-@media (max-width: 359px) { .js .fig.safety { min-height: calc(50vw + 1595px); } }
-@media (max-width: 339px) { .js .fig.safety { min-height: calc(50vw + 1696px); } }
 
 /* No unsafe: every crate as a node stamped with its forbid line, the Cargo.toml edges between them,
    three numbers beside the graph and the supply-chain test under it. The graph comes in three

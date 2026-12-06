@@ -7,12 +7,18 @@ import { runCommand } from "./client/wasi";
 import { apiData } from "./diagrams";
 import { coverage, facts } from "./facts";
 import { parse } from "./figures/_parse";
+import { alignRequest } from "./figures/_arcs";
+import { builtIn, labRequest, playRequest, tableNames } from "./figures/_lab";
+import { logicRequest, START } from "./figures/_nulls";
+import { replayRequest, startIndex, type Packet } from "./figures/_proof";
+import { decideRequest, START as SAFETY_START } from "./figures/_safety";
+import { scaleRequest, startSize } from "./figures/_scale";
 import { tableHtml } from "./figures/_table";
-import { chapters, home, homeNav, sameCode } from "./home";
+import { chapters, home, homeNav, sameCode, type Firsts } from "./home";
 import { origin, shell, type Shell } from "./layout";
 import { selectPackets } from "./packets";
 import { icon } from "./parts";
-import { penguins } from "./samples";
+import { alignPresets, penguins, playExamples } from "./samples";
 
 const root = resolve(import.meta.dir, "..");
 const out = resolve(root, process.env.OUT_DIR ?? "out");
@@ -49,6 +55,27 @@ const sameRun = await runCommand(core!, JSON.stringify({ op: "run", tables: { pe
 const sameReply = JSON.parse(sameRun.stdout);
 if (!sameReply.ok) throw Error(`the "change one import" pipeline failed: ${sameReply.error}`);
 const sameOut = tableHtml(sameReply, { label: "The answer to the pipeline" });
+
+/* ---------- The live figures' first answers, from the same engine ---------- */
+// Each figure is drawn into the page in its first state, from the engine's own answer to its first
+// request; in the browser the figure asks again (for the timing it prints) and finds the same.
+async function answer<T>(request: Record<string, unknown>): Promise<T> {
+  const r = await runCommand(core!, JSON.stringify(request));
+  const reply = r.stdout.trim() ? JSON.parse(r.stdout) : null;
+  if (r.code !== 0 || !reply?.ok) throw Error(`the engine could not answer ${String(request.op)}: ${reply?.error ?? (r.stderr.trim() || `exit ${r.code}`)}`);
+  return reply as T;
+}
+const firstLine = parse(playExamples[0]!.code, tableNames(new Map()));
+const replayable = selectPackets() as Packet[];
+const first: Firsts = {
+  lab: await answer(labRequest(builtIn[0]!, builtIn[0]!.recipes[0]!.code)),
+  play: await answer(playRequest(firstLine, new Map())),
+  align: await answer(alignRequest("add", alignPresets[0]!.left, alignPresets[0]!.right)),
+  logic: await answer(logicRequest(START)),
+  replay: await answer(replayRequest(replayable[startIndex(replayable)]!)),
+  scale: { phone: await answer(scaleRequest(+startSize(true))), desk: await answer(scaleRequest(+startSize(false))) },
+  decide: await answer(decideRequest(SAFETY_START)),
+};
 
 /* ---------- The packets the proof figure replays, and the API map's names ---------- */
 const packets = JSON.stringify(selectPackets());
@@ -133,7 +160,7 @@ const shareAlt: Record<string, string> = {
 const plain = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ");
 const js = `<script>document.documentElement.classList.add("js")</script>`;
 const head = `${js}<link rel="stylesheet" href="${homeCss}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`;
-const body = home(sameOut, engines.core!.compressed);
+const body = home(sameOut, engines.core!.compressed, first);
 const footer = chapters.map((c) => ({ id: c.id, label: c.label }));
 emit(
   "index.html",
