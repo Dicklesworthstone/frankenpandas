@@ -2,7 +2,7 @@
 // the reader drops in, each with one-line analyses. Picking one runs it on the FrankenPandas crates
 // compiled to WebAssembly and shows the table, or the SVG plot FrankenPandas draws, with what to
 // notice in it. A reader's file is read in the tab, in the worker, and goes nowhere else.
-import { call, callInWorker, kb } from "../client/engine";
+import { call, kb } from "../client/engine";
 import { labDatasets, type Recipe } from "../samples";
 import { parse } from "./_parse";
 import { tableHtml, type Out } from "./_table";
@@ -262,7 +262,7 @@ export default function lab(el: HTMLElement) {
       const rows = countRows(csv);
       if (rows < 1) throw Error("it needs a header row and at least one row of data");
       const ask = async (src: string) => {
-        const r = await callInWorker<Reply>("core", { op: "run", large: true, tables: { [MINE]: csv }, ...parse(src, [MINE]) });
+        const r = await call<Reply>("core", { op: "run", large: true, tables: { [MINE]: csv }, ...parse(src, [MINE]) }, { long: true });
         if (!r.ok) throw Error(r.error);
         return r.data as unknown as { index: string[]; values: { t: string }[] };
       };
@@ -349,8 +349,9 @@ export default function lab(el: HTMLElement) {
     el.classList.add("busy");
     status(line, "Running…", "wait");
     try {
-      // A reader's file can be large, so it is read in the worker and the page stays responsive.
-      const reply = await (d.mine ? callInWorker : call)<Reply>("core", { op: "run", large: Boolean(d.mine), tables: { [d.name]: d.csv }, ...parse(r.code, [d.name]) });
+      // A reader's file can be large, so it waits in the worker for long requests, not ahead of
+      // the other figures' requests.
+      const reply = await call<Reply>("core", { op: "run", large: Boolean(d.mine), tables: { [d.name]: d.csv }, ...parse(r.code, [d.name]) }, { long: Boolean(d.mine) });
       if (seen !== view) return;
       if (!reply.ok) throw Error(reply.error);
       const o = reply.data;

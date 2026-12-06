@@ -1,6 +1,6 @@
 // The playground: one editable line of pandas, split into calls by _parse.ts and run by the engine
 // (engine/src/run.rs), with the type each call returns and the result as pandas would print it.
-import { call, callInWorker } from "../client/engine";
+import { call } from "../client/engine";
 import { playExamples, tables } from "../samples";
 import { parse, ParseError, type Parsed, type Value } from "./_parse";
 import { tableHtml, type Out } from "./_table";
@@ -124,9 +124,10 @@ export default function play(el: HTMLElement) {
     el.classList.add("busy");
     try {
       const given = used(parsed);
-      // A reader's file can be large: it is read in the worker, so the page stays responsive.
+      // A reader's file can be large: it waits in the worker for long requests, not ahead of the
+      // other figures' requests.
       const large = Object.keys(given).some((t) => userTables.has(t));
-      const reply = await (large ? callInWorker : call)<Out & Reply & { ok: boolean; error?: string }>("core", { op: "run", large, tables: given, ...parsed });
+      const reply = await call<Out & Reply & { ok: boolean; error?: string }>("core", { op: "run", large, tables: given, ...parsed }, { long: large });
       trace.replaceChildren(
         h("li", { class: "t-start" }, h("code", {}, parsed.start), h("span", {}, "DataFrame")),
         ...(reply.data.trace ?? []).map((t) =>

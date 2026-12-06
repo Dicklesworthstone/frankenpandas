@@ -1,7 +1,7 @@
 // The map of pandas' API in the hero. The build drew one tile per public pandas name (diagrams.ts);
 // this names a tile under the pointer, looks names up, lights the matches, and for a method the
 // playground runs, offers an example line there.
-import { callInWorker } from "../client/engine";
+import { call } from "../client/engine";
 import { playExamples } from "../samples";
 import { h, handToPlayground, ms } from "./lib";
 
@@ -198,7 +198,7 @@ export default async function hero(el: HTMLElement) {
   if (live) {
     const rows = innerWidth < 700 ? 500_000 : 1_000_000;
     const go = () =>
-      callInWorker<{ build_ms: number; steps: { ms: number }[] }>("core", { op: "scale", rows, steps: 1 })
+      call<{ build_ms: number; steps: { ms: number }[] }>("core", { op: "scale", rows, steps: 1 }, { long: true })
         .then((r) => {
           if (!r.ok || !r.data.steps[0]) return;
           live.querySelector("[data-live-text]")!.textContent = `Just now, in this tab: ${rows.toLocaleString("en-US")} rows built in ${ms(r.data.build_ms)} and grouped in ${ms(r.data.steps[0].ms)}.`;

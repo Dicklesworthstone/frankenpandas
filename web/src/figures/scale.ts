@@ -1,6 +1,6 @@
 // A million rows in this tab: the engine builds a frame of orders inside WebAssembly and times
 // groupby, sort, query, merge and describe on it. It runs in a Web Worker, so the page stays live.
-import { callInWorker } from "../client/engine";
+import { call } from "../client/engine";
 import { tableHtml, type Out } from "./_table";
 import { h, ms, segmented, status } from "./lib";
 
@@ -58,7 +58,7 @@ export default function scale(el: HTMLElement) {
     status(line, `Building ${n(rows)} rows inside WebAssembly…`, "wait");
     const t0 = performance.now();
     try {
-      const reply = await callInWorker<Scale>("core", { op: "scale", rows });
+      const reply = await call<Scale>("core", { op: "scale", rows }, { long: true });
       if (!reply.ok) throw Error(reply.error);
       const d = reply.data;
       const total = d.steps.reduce((a, s) => a + s.ms, 0);
