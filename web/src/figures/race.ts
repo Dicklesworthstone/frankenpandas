@@ -47,19 +47,29 @@ export default function race(el: HTMLElement) {
   };
   const pd = track("pandas 2.2.3", "pd");
   const fp = track("FrankenPandas", "fp");
-  const verdict = h("p", { class: "race-verdict", role: "status" });
+  const say = (l: Lane) => [h("b", {}, `${fmtRatio(l.ratio)} faster`), ` FrankenPandas finished in ${fmt(l.fp_us)}; pandas took ${fmt(l.pd_us)}. Medians from the certified scorecard.`];
+  // The verdict is announced when a race ends. Every lane's verdict sits hidden in the same cell, so
+  // the cell is as tall as the longest from the start and filling it moves nothing below.
+  const verdict = h("span", { role: "status" });
   const again = h("button", { type: "button", class: "btn sm ghost" }, "Race again");
-  el.append(chips, title, h("div", { class: "race-board" }, pd.row, fp.row), h("div", { class: "race-foot" }, verdict, again));
+  const twins = lanes.map((l) => h("span", { "aria-hidden": "true" }, ...say(l)));
+  el.append(chips, title, h("div", { class: "race-board" }, pd.row, fp.row), h("div", { class: "race-foot" }, h("div", { class: "race-verdict" }, verdict, ...twins), again));
 
   let current = 0;
   let frame = 0;
+  // The title is set before the first race starts, so starting it moves nothing.
+  function label(i: number) {
+    const l = lanes[i]!;
+    const threads = l.fp_threads === l.pd_threads ? (l.fp_threads === 1 ? "both on one thread" : `both on ${l.fp_threads} threads`) : `FrankenPandas on ${l.fp_threads} threads, pandas on ${l.pd_threads}`;
+    title.replaceChildren(h("b", {}, l.what), h("span", {}, ` · ${l.size} rows · ${threads}`));
+  }
+  label(0);
   function run(i: number) {
     current = i;
     cancelAnimationFrame(frame);
     const l = lanes[i]!;
     chips.querySelectorAll("button").forEach((b, j) => b.setAttribute("aria-pressed", String(j === i)));
-    const threads = l.fp_threads === l.pd_threads ? (l.fp_threads === 1 ? "both on one thread" : `both on ${l.fp_threads} threads`) : `FrankenPandas on ${l.fp_threads} threads, pandas on ${l.pd_threads}`;
-    title.replaceChildren(h("b", {}, l.what), h("span", {}, ` · ${l.size} rows · ${threads}`));
+    label(i);
     verdict.textContent = "";
     const fpEnd = STRETCH * (l.fp_us / l.pd_us);
     const t0 = performance.now();
@@ -75,7 +85,7 @@ export default function race(el: HTMLElement) {
       fp.row.classList.toggle("done", f >= 1);
       pd.row.classList.toggle("done", p >= 1);
       if (p < 1) frame = requestAnimationFrame(tick);
-      else verdict.replaceChildren(h("b", {}, `${fmtRatio(l.ratio)} faster`), ` FrankenPandas finished in ${fmt(l.fp_us)}; pandas took ${fmt(l.pd_us)}. Medians from the certified scorecard.`);
+      else verdict.replaceChildren(...say(l));
     };
     frame = requestAnimationFrame(tick);
   }
