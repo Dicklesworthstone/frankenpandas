@@ -95,9 +95,15 @@ export default async function proof(el: HTMLElement) {
   const compare = h("div", { class: "pk-compare" });
   const checks = h("ul", { class: "checks" });
   const line = h("p", { class: "status", role: "status" });
-  const board = h("div", { class: "board", hidden: true });
+  // The board the build drew at the top of the figure (one square per packet, in place from the
+  // first paint), or one made here.
+  const board = el.querySelector<HTMLElement>("[data-board]") ?? h("div", { class: "board" }, h("p", { class: "board-n" }, h("b", { "data-ok": "" }, "0"), h("span", {}, `of ${packets.length} packets match pandas`)), h("div", { class: "squares" }), h("p", { class: "board-l", "data-tally": "" }));
+  const okCount = board.querySelector<HTMLElement>("[data-ok]")!;
+  const tally = board.querySelector<HTMLElement>("[data-tally]")!;
+  const grid = board.querySelector<HTMLElement>(".squares")!;
 
-  el.append(h("div", { class: "fig-controls pk-controls" }, prev, select, next, all), head, inputs, compare, checks, line, board);
+  if (!board.isConnected) el.append(board);
+  el.append(h("div", { class: "fig-controls pk-controls" }, prev, select, next, all), head, inputs, compare, checks, line);
 
   // One replay at a time, so a fast run of → presses ends on the packet last chosen.
   const show = latest(async (i: number) => {
@@ -156,16 +162,21 @@ export default async function proof(el: HTMLElement) {
 
   // aria-disabled rather than disabled while it runs, so keyboard focus stays on the button.
   let replaying = false;
+  let replayed = false;
   all.addEventListener("click", async () => {
     if (replaying) return;
     replaying = true;
+    replayed = true;
     all.setAttribute("aria-disabled", "true");
-    board.hidden = false;
+    // Buttons in place of the drawn squares, the same size, so nothing moves.
     const squares = packets.map((p, i) => h("button", { type: "button", class: "sq", title: p.case_id, "aria-label": `${p.case_id}: pending`, onclick: () => open(i) }));
-    board.replaceChildren(h("p", { class: "board-l" }), h("div", { class: "squares" }, ...squares));
-    const tally = board.firstElementChild as HTMLElement;
+    grid.removeAttribute("aria-hidden");
+    grid.setAttribute("role", "group");
+    grid.setAttribute("aria-label", "Packets, one square each");
+    grid.replaceChildren(...squares);
     let ok = 0;
     let total = 0;
+    okCount.textContent = "0";
     const t0 = performance.now();
     for (let i = 0; i < packets.length; i++) {
       const reply = await call<Reply>("core", { op: "replay", packet: packets[i] }).catch(() => null);
@@ -174,10 +185,12 @@ export default async function proof(el: HTMLElement) {
       total++;
       squares[i]!.classList.add(pass ? "ok" : "bad");
       squares[i]!.setAttribute("aria-label", `${packets[i]!.case_id}: ${pass ? "matches pandas" : "differs"}`);
-      tally.textContent = `${ok} of ${total} match pandas`;
+      okCount.textContent = String(ok);
+      tally.textContent = `Replaying… ${total} of ${packets.length}`;
       if (i % 6 === 5) await new Promise((r) => requestAnimationFrame(r));
     }
-    tally.textContent = `${ok} of ${packets.length} match pandas, replayed in ${ms(performance.now() - t0)} in this tab. Press a square to open its packet.`;
+    board.classList.add("done");
+    tally.textContent = `Replayed in ${ms(performance.now() - t0)} in this tab. Press a square to open its packet.`;
     // The tally updates 91 times, so it is not a live region; the outcome goes to the status line.
     status(line, `Replayed all ${packets.length} packets: ${ok} match pandas.`, ok === packets.length ? "ok" : "err");
     all.removeAttribute("aria-disabled");
@@ -190,7 +203,7 @@ export default async function proof(el: HTMLElement) {
     (entries) => {
       if (entries.some((e) => e.isIntersecting)) {
         seen.disconnect();
-        if (!replaying && board.hidden) all.click();
+        if (!replaying && !replayed) all.click();
       }
     },
     { threshold: 0.35 },

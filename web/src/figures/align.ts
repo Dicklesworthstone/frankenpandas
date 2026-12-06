@@ -1,7 +1,10 @@
 // Two editable Series, combined by Series::add_with_policy (and sub/mul/div) with an evidence
-// ledger attached: the alignment plan, the result, and the ledger's decision and witness.
+// ledger attached. The alignment plan is drawn as arcs from each input row to the answer row it
+// feeds (_arcs.ts), with the answer's values in the middle; the ledger's witness sits beside the
+// two editors.
 import { call } from "../client/engine";
 import { alignPresets, type AlignPreset } from "../samples";
+import { arcs, type Row } from "./_arcs";
 import { tableHtml, type SeriesOut } from "./_table";
 import { h, latest, ms, segmented, status } from "./lib";
 
@@ -66,18 +69,24 @@ export default function align(el: HTMLElement) {
 
   const editA = h("div", { class: "side", "data-side": "a" });
   const editB = h("div", { class: "side", "data-side": "b" });
-  // The status line announces each result; the tables are not a live region.
-  const result = h("div", { class: "side result" });
-  const plan = h("div", { class: "plan" });
   const ledger = h("div", { class: "ledger" });
+  // The status line announces each result; the picture is not a live region.
   const line = h("p", { class: "status", role: "status" });
-
-  el.append(
-    h("div", { class: "fig-controls" }, presets, opSeg),
-    h("div", { class: "align-grid" }, editA, editB, result),
+  // The picture the build drew (both inputs, waiting), redrawn here on every reply. It keeps the
+  // top of the figure, so the controls and editors added below it move nothing above them.
+  const stage = el.querySelector<HTMLElement>("[data-arcs]") ?? h("div", { class: "arc-stage", "data-arcs": "" });
+  // A refusal (an error from the engine) shows under the picture.
+  const refusal = h("div", { class: "arc-error" });
+  if (!stage.isConnected) el.append(stage);
+  stage.after(
+    h("div", { class: "fig-controls align-controls" }, presets, opSeg),
     line,
-    h("div", { class: "align-lower" }, plan, ledger),
+    refusal,
+    h("div", { class: "align-grid" }, editA, editB, ledger),
   );
+  const paint = (a: Side, b: Side, rows: Row[], sym: string, dtype?: string) => {
+    stage.innerHTML = arcs(a, b, rows, { sym, dtype, id: "arc-w" }) + arcs(a, b, rows, { sym, dtype, narrow: true, id: "arc-n" });
+  };
 
   function editor(box: HTMLElement, name: "a" | "b", side: Side) {
     const rows = side.index.map((label, i) =>
@@ -149,21 +158,15 @@ export default function align(el: HTMLElement) {
       const reply = await call<Reply>("core", { op: "align", operator: op, mode: "strict", left: { name: "a", ...a }, right: { name: "b", ...b } });
       const d = reply.data;
       if (!reply.ok) {
-        result.innerHTML = tableHtml({ kind: "error", text: reply.error ?? "error" });
-        plan.replaceChildren();
+        paint(a, b, [], sym);
+        refusal.innerHTML = tableHtml({ kind: "error", text: reply.error ?? "error" });
         ledger.replaceChildren();
         status(line, "FrankenPandas refused these inputs.", "err");
         return;
       }
-      const inA = new Set(a.index.map(String));
-      const inB = new Set(b.index.map(String));
-      if (d.result.kind === "series") {
-        const marks = d.result.index.map((l) => (inA.has(l) && inB.has(l) ? "r-both" : inA.has(l) ? "r-left" : "r-right"));
-        result.innerHTML = `<p class="side-name"><code>a ${sym} b</code><span>FrankenPandas' answer</span></p>` + tableHtml(d.result, { rowMarks: marks, label: `a ${sym} b` });
-      } else {
-        result.innerHTML = tableHtml(d.result, { label: `a ${sym} b` });
-      }
-      drawPlan(d.plan, d.result.kind === "series" ? d.result.index : [], a, b);
+      if (d.result.kind === "series") refusal.replaceChildren();
+      else refusal.innerHTML = tableHtml(d.result);
+      paint(a, b, rowsOf(d.plan, d.result), sym, d.result.kind === "series" ? d.result.dtype : undefined);
       drawLedger(d.ledger);
       const missing = d.plan.left.filter((x) => x === null).length + d.plan.right.filter((x) => x === null).length;
       status(
@@ -176,38 +179,48 @@ export default function align(el: HTMLElement) {
     }
   });
 
-  function drawPlan(p: Reply["plan"], resultOrder: string[], a: Side, b: Side) {
-    const cell = (pos: number | null, side: Side) => {
-      const v = pos === null ? undefined : side.values[pos];
-      return pos === null ? h("td", { class: "na" }, "NaN") : h("td", { class: v == null ? "na" : "n" }, v == null ? "NaN" : String(v), h("small", {}, `[${pos}]`));
+  /**
+   * The answer's rows in the answer's order, each with the positions the plan gives it in a and b.
+   * The plan lists the union as aligned; the answer may sort it (pandas sorts the union of two
+   * different indexes), so rows are matched by label, and a repeated label by its occurrence.
+   */
+  function rowsOf(p: Reply["plan"], out: Reply["result"]): Row[] {
+    const key = (labels: string[]) => {
+      const seen = new Map<string, number>();
+      return labels.map((l) => {
+        const k = seen.get(l) ?? 0;
+        seen.set(l, k + 1);
+        return `${l}\u0000${k}`;
+      });
     };
-    const rows = p.union.map((label, i) => h("tr", {}, h("th", { scope: "row", class: "ix" }, label), cell(p.left[i] ?? null, a), cell(p.right[i] ?? null, b)));
-    const sorted = resultOrder.join("\u0000") !== p.union.join("\u0000");
-    plan.replaceChildren(
-      h("h3", {}, "The alignment plan"),
-      h("p", { class: "muted" }, "align_union pairs every label with its position on each side, or with nothing. The bracketed numbers are positions in a and b."),
-      h("div", { class: "tbl" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "ix", scope: "col" }, "label"), h("th", { scope: "col" }, "from a"), h("th", { scope: "col" }, "from b"))), h("tbody", {}, ...rows))),
-      sorted ? h("p", { class: "muted" }, "The answer lists the labels in a different order from the plan: when the two indexes differ, pandas sorts their union, and FrankenPandas follows the same contract (stated in the witness).") : "",
-    );
+    const planKeys = key(p.union);
+    if (out.kind !== "series") return p.union.map((label, i) => ({ label, left: p.left[i] ?? null, right: p.right[i] ?? null }));
+    const at = new Map(planKeys.map((k, i) => [k, i]));
+    return key(out.index).map((k, r) => {
+      const i = at.get(k) ?? r;
+      const c = out.values[r];
+      return { label: out.index[r]!, left: p.left[i] ?? null, right: p.right[i] ?? null, value: c?.t ?? "", na: Boolean(c?.na) };
+    });
   }
 
+  // The witness as a receipt: what ran, both inputs' fingerprints and the answer's.
   function drawLedger(l: Reply["ledger"]) {
     const w = l.witnesses[0];
     const rec = l.records[0];
+    const fp = (role: string, len: number, dup: boolean, print: string) =>
+      h("div", { class: "rc-row" }, h("dt", {}, role), h("dd", {}, h("span", { class: "rc-n" }, `${len} label${len === 1 ? "" : "s"}${dup ? ", repeats" : ""}`), h("code", { title: print }, short(print))));
     ledger.replaceChildren(
-      h("h3", {}, "What the ledger recorded"),
+      h("p", { class: "rc-head" }, h("span", {}, "Witness"), h("b", {}, w ? w.operation : "none")),
       w
         ? h(
             "dl",
-            { class: "witness" },
-            h("dt", {}, "operation"), h("dd", {}, h("code", {}, w.operation), ` · ${w.alignment_mode} alignment`),
-            ...w.input_index_identity.flatMap((x) => [h("dt", {}, `${x.role === "left" ? "a" : "b"} index`), h("dd", {}, `${x.len} labels${x.has_duplicates ? ", with repeats" : ""} · `, h("code", { title: x.fingerprint }, short(x.fingerprint)))]),
-            h("dt", {}, "output index"), h("dd", {}, `${w.output_index_identity.len} labels${w.output_index_identity.has_duplicates ? ", with repeats" : ""} · `, h("code", { title: w.output_index_identity.fingerprint }, short(w.output_index_identity.fingerprint))),
-            h("dt", {}, "ordering"), h("dd", {}, w.output_ordering_contract),
-            h("dt", {}, "missing values"), h("dd", {}, w.null_nan_policy),
+            { class: "receipt-l" },
+            h("div", { class: "rc-row" }, h("dt", {}, "alignment"), h("dd", {}, `${w.alignment_mode}, by label`)),
+            ...w.input_index_identity.map((x) => fp(`${x.role === "left" ? "a" : "b"} index`, x.len, x.has_duplicates, x.fingerprint)),
+            fp("answer", w.output_index_identity.len, w.output_index_identity.has_duplicates, w.output_index_identity.fingerprint),
+            rec ? h("div", { class: "rc-row" }, h("dt", {}, "decision"), h("dd", {}, h("b", {}, rec.action), ` · posterior ${(rec.metrics.posterior_compatible * 100).toFixed(1)}%`)) : "",
           )
         : h("p", { class: "muted" }, "No witness was recorded."),
-      rec ? h("p", { class: "decision" }, `Admission decision: `, h("b", {}, rec.action), ` (posterior ${(rec.metrics.posterior_compatible * 100).toFixed(1)}% that the join is within bounds). The safety chapter shows how that number is computed.`) : "",
     );
   }
 

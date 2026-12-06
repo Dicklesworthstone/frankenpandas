@@ -308,14 +308,30 @@ code.h { font-size: 0.82em; padding: 0.02em 0.22em; border-radius: 10px; letter-
   .tools .btn.go { width: 42px; padding: 0; }
   .brand { font-size: 16.5px; }
 }
+/* The smallest phones (320 px): tighter gaps and buttons so brand and tools fit the bar, and the
+   name may give way before anything spills sideways. */
+@media (max-width: 380px) {
+  .bar { gap: 8px; }
+  .tools { gap: 6px; }
+  .brand { gap: 8px; font-size: 15.5px; min-width: 0; flex: 0 1 auto; }
+  .brand > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .brand .mark { width: 30px; height: 27px; flex: none; }
+  .tools .btn.go, .menu summary { width: 38px; }
+  .search-btn { padding: 0 9px; }
+}
 
 /* ---------- Footer ---------- */
-.end { margin-top: clamp(80px, 12vw, 150px); border-top: 1px solid var(--line); padding: 56px 0 calc(48px + env(safe-area-inset-bottom)); color: var(--dim); font-size: 14px; background: radial-gradient(60rem 22rem at 15% 0%, rgba(184, 244, 66, 0.05), transparent 70%); }
-.end-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr)); gap: 36px; align-items: start; }
+/* A lit hairline in the three chapter colours on top, the brand at full strength, and the nine
+   chapters in two columns so the footer is as short as its longest list of links. */
+.end { position: relative; margin-top: clamp(80px, 12vw, 150px); border-top: 1px solid var(--line); padding: 56px 0 calc(48px + env(safe-area-inset-bottom)); color: var(--dim); font-size: 14px; background: radial-gradient(60rem 22rem at 15% 0%, rgba(184, 244, 66, 0.06), transparent 70%), radial-gradient(40rem 18rem at 90% 0%, rgba(108, 200, 255, 0.04), transparent 70%); }
+.end::before { content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 1px; background: linear-gradient(90deg, transparent, rgba(184, 244, 66, 0.55) 20%, rgba(108, 200, 255, 0.45) 55%, rgba(255, 90, 168, 0.35) 80%, transparent); pointer-events: none; }
+.end-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)); gap: 36px; align-items: start; }
+.end .brand span { color: var(--text); }
 .end-brand p { margin: 16px 0 0; max-width: 46ch; line-height: 1.6; }
 .end nav { display: grid; gap: 2px; align-content: start; }
-.end nav h2 { margin: 0 0 8px; font: 600 11px/1.4 var(--mono); letter-spacing: 0.18em; text-transform: uppercase; color: var(--soft); }
-.end nav a { color: var(--muted); text-decoration: none; padding: 5px 0; }
+.end nav[aria-label="Chapter pages"] { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; }
+.end nav h2 { grid-column: 1 / -1; margin: 0 0 8px; font: 600 11px/1.4 var(--mono); letter-spacing: 0.18em; text-transform: uppercase; color: var(--soft); }
+.end nav a { justify-self: start; color: var(--muted); text-decoration: none; padding: 5px 0; transition: color 0.15s; }
 .end nav a:hover { color: var(--text); }
 @media (max-width: 960px) { .end-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .end-brand { grid-column: 1 / -1; } }
-@media (max-width: 560px) { .end-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .end nav a { padding: 9px 0; } }
+@media (max-width: 560px) { .end-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .end nav[aria-label="Chapter pages"] { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); } .end nav a { padding: 9px 0; } }
