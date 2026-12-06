@@ -1,5 +1,5 @@
-// Mounts each figure when it comes near the viewport, reveals blocks as they arrive, and marks the
-// chapter being read in the header.
+// Mounts each figure when it comes near the viewport (or earlier, while the page is at rest),
+// reveals blocks as they arrive, and marks the chapter being read in the header.
 import { figures } from "virtual:figures";
 
 type Mount = (el: HTMLElement) => void | Promise<void>;
@@ -82,7 +82,26 @@ function pin(hash: string, instant = false) {
   // Long enough for a jump the length of a phone-sized page, with every figure on the way mounting.
   pinned = el ? { el, until: performance.now() + 6000, instant } : null;
   if (pinned && !settling) settling = window.setInterval(settle, 250);
+  if (pinned) changes.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
 }
+/** How far the target is below the place its scroll margin puts it, in px (negative: above). */
+function drift(el: HTMLElement) {
+  const want = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
+  return el.getBoundingClientRect().top - want;
+}
+// A change above the target while it is held re-aims at it at once, before the browser lays out the
+// next frame. The ResizeObserver below re-aims too, but only after Chrome has measured that frame's
+// layout shift: a figure growing above a chapter page's chapter counted as a shift of up to 0.93,
+// though the page never moved on screen. (Only for a jump made at once: re-aiming here would stop a
+// smooth one.)
+const changes = new MutationObserver((records) => {
+  if (!pinned || performance.now() > pinned.until) return changes.disconnect();
+  const el = pinned.el;
+  // Only a change earlier in the page than the target (an ancestor's included) can move it.
+  if (!pinned.instant || !records.some((r) => el.compareDocumentPosition(r.target) & Node.DOCUMENT_POSITION_PRECEDING)) return;
+  const d = drift(el);
+  if (Math.abs(d) > 1) scrollTo({ top: scrollY + d, behavior: "instant" });
+});
 // WebKit can cut a smooth scroll short when the page grows under it, and then no resize follows to
 // aim again. So once the scrolling has stopped, a target that is not where its scroll margin puts
 // it is aimed at once more.
@@ -97,9 +116,8 @@ function settle() {
     return;
   }
   const root = document.documentElement;
-  const want = parseFloat(getComputedStyle(root).scrollPaddingTop) + parseFloat(getComputedStyle(pinned.el).scrollMarginTop) || 0;
-  const top = pinned.el.getBoundingClientRect().top;
-  const off = Math.abs(top - want);
+  const d = drift(pinned.el);
+  const off = Math.abs(d);
   if (scrollY !== lastY) {
     // Dragging the scrollbar fires no pointer event; a scroll that carries the page well away from
     // the target (further than figures mounting could move it) is the reader taking over.
@@ -111,10 +129,10 @@ function settle() {
   }
   lastOff = off;
   // A target the page cannot scroll any further toward (near its top or its end) stays put.
-  const blocked = top > want ? innerHeight + scrollY >= root.scrollHeight - 1 : scrollY <= 0;
+  const blocked = d > 0 ? innerHeight + scrollY >= root.scrollHeight - 1 : scrollY <= 0;
   // By the distance measured, not with scrollIntoView: once its smooth scroll has been cut short,
   // WebKit can ignore further scrollIntoView calls on the same element.
-  if (off > 2 && !blocked) scrollTo({ top: scrollY + top - want, behavior: "instant" });
+  if (off > 2 && !blocked) scrollTo({ top: scrollY + d, behavior: "instant" });
 }
 // The reader taking over ends the pin. A link's own pointerdown or keydown comes before its
 // click, so the click below pins again.
@@ -164,9 +182,12 @@ new ResizeObserver(() => {
 // above it go first: the pin re-aims at that place as each one grows. Not with Save-Data on, since
 // a figure can fetch the 1.4 MB engine, and not while the tab is hidden.
 let stirred = 0;
-for (const type of ["scroll", "wheel", "touchstart", "pointerdown", "keydown"]) {
+for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
   addEventListener(type, () => (stirred = performance.now()), { capture: true, passive: true });
 }
+// While a place is held without a smooth scroll (a chapter page, a long jump), the page scrolls
+// only to re-aim at it, which is not the reader.
+addEventListener("scroll", () => pinned?.instant || (stirred = performance.now()), { capture: true, passive: true });
 /** At the browser's next idle moment; WebKit has no requestIdleCallback. */
 const whenIdle = (f: (deadline?: IdleDeadline) => void) => ("requestIdleCallback" in window ? requestIdleCallback(f) : setTimeout(f, 200));
 function nextFigure() {
