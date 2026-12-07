@@ -1002,7 +1002,8 @@ function crateGraphSvg(o: CgOpts) {
     .map((n) => {
       const { x, y: top } = at.get(n)!;
       const s = stamp.get(n);
-      const rel = [...deps.get(n)!, ...users.get(n)!].map((m) => `ugr-${m}`).join(" ");
+      // `ugx-<m>`: lit while crate m is pointed at (see `rules` below).
+      const rel = [...deps.get(n)!, ...users.get(n)!].map((m) => `ugx-${m}`).join(" ");
       const icon = o.stamp * 1.25;
       const tw = cMono(stampText, o.stamp) + icon + 4;
       const sx = cx(n) - tw / 2;
@@ -1020,11 +1021,15 @@ function crateGraphSvg(o: CgOpts) {
         : `<g class="ug-n ugn-${n} ${rel}" role="img" aria-label="${escape(said)}">${box}</g>`;
     })
     .join("");
-  // Pointing at a crate lights the lines to and from it, and the crates at their other ends.
+  // Pointing at a crate lights the lines to and from it, and the crates at their other ends: each
+  // of those carries the class `ugx-<crate>`. One class at the end of each rule, not an :is() of
+  // several: Chrome files a rule that ends in :is(.a, .b, .c) with the rules for every element and
+  // tries it on each one. These 45 rules (three drawings of 15 crates) were more than half of the
+  // page's selector match attempts.
   const sel = `.ug-${o.id}.ug-svg`;
-  const rules = names.map((n) => `${sel}:has(.ugn-${n}:is(:hover,:focus-visible)) :is(.uga-${n},.ugb-${n},.ugr-${n}){opacity:1}`).join("");
+  const rules = names.map((n) => `${sel}:has(.ugn-${n}:is(:hover,:focus-visible)) .ugx-${n}{opacity:1}`).join("");
   const lines = paths.map((p) => `<path d="${p.d}"/>`).join("");
-  return `<svg class="ug-svg ug-${o.id}" viewBox="0 0 ${o.W} ${H}" role="group" aria-label="The ${names.length} crates of FrankenPandas and the crates each builds on, each linked to its forbid(unsafe_code) line"><style>${rules}</style><defs><linearGradient id="ug-${o.id}-g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${H}"><stop offset="0" stop-color="${cHex.violet}"/><stop offset="1" stop-color="${cHex.sky}"/></linearGradient>${cBlur(`ug-${o.id}-blur`, o.W, H, 4)}${cBlur(`ug-${o.id}-soft`, o.W, H, 7)}</defs><g aria-hidden="true" fill="none" stroke="url(#ug-${o.id}-g)"><g class="ug-glow" filter="url(#ug-${o.id}-blur)">${lines}</g><g class="ug-edges">${paths.map((p) => `<path class="ug-e uga-${p.a} ugb-${p.b}" d="${p.d}"/>`).join("")}</g></g>${nodes}</svg>`;
+  return `<svg class="ug-svg ug-${o.id}" viewBox="0 0 ${o.W} ${H}" role="group" aria-label="The ${names.length} crates of FrankenPandas and the crates each builds on, each linked to its forbid(unsafe_code) line"><style>${rules}</style><defs><linearGradient id="ug-${o.id}-g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${H}"><stop offset="0" stop-color="${cHex.violet}"/><stop offset="1" stop-color="${cHex.sky}"/></linearGradient>${cBlur(`ug-${o.id}-blur`, o.W, H, 4)}${cBlur(`ug-${o.id}-soft`, o.W, H, 7)}</defs><g aria-hidden="true" fill="none" stroke="url(#ug-${o.id}-g)"><g class="ug-glow" filter="url(#ug-${o.id}-blur)">${lines}</g><g class="ug-edges">${paths.map((p) => `<path class="ug-e ugx-${p.a} ugx-${p.b}" d="${p.d}"/>`).join("")}</g></g>${nodes}</svg>`;
 }
 
 /** The supply-chain test's rules, as ci_supply_chain_policy.rs writes them. */

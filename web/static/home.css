@@ -1488,8 +1488,9 @@ table.terms tr.best td:first-child code { color: var(--violet); }
 .ug-sh { fill: rgba(184, 244, 66, 0.14); stroke: var(--lime); stroke-width: 1.8; stroke-linejoin: round; }
 .ug-n:is(:hover, :focus-visible) .ug-box { stroke-opacity: 1; }
 .ug-n:focus-visible .ug-box { stroke: var(--lime); stroke-width: 2.4; }
-/* Pointing at a crate dims the rest; the drawing's own rules bring back its edges and neighbours. */
-.ug-svg:has(.ug-n:is(:hover, :focus-visible)) :is(.ug-e, .ug-n) { opacity: 0.16; }
+/* Pointing at a crate dims the rest; the drawing's own rules bring back its edges and neighbours.
+   Two selectors, not one ending in :is(.ug-e, .ug-n), which Chrome would try on every element. */
+.ug-svg:has(.ug-n:is(:hover, :focus-visible)) .ug-e, .ug-svg:has(.ug-n:is(:hover, :focus-visible)) .ug-n { opacity: 0.16; }
 .ug-svg:has(.ug-n:is(:hover, :focus-visible)) .ug-n:is(:hover, :focus-visible) { opacity: 1; }
 .ug-stats { display: grid; gap: 12px; margin: 0; }
 .ug-stats div { display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: 6px; padding: 16px 18px; border-radius: 14px; border: 1px solid var(--line); background: rgba(169, 147, 255, 0.05); }
