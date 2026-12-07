@@ -86,11 +86,15 @@ const loops = new IntersectionObserver(
   },
   { rootMargin: "200% 0px" },
 );
+/** What is watched for the loops in `el`: the hero's line and map themselves, a figure's live dot. */
+const loopTargets = (el: Element) => (el.matches(".live-run, .api-map") ? [el] : el.querySelectorAll(".fig-badge .pulse"));
+/** Set while a key's long jump runs (below); every loop runs and none is watched until it ends. */
+let keyJump = 0;
 /** Watches the loops in `el` (observing again reports where it is now, so a loop that started far
  * away is paused). */
 function watchLoops(el: Element) {
-  if (reduced) return;
-  for (const t of el.matches(".live-run, .api-map") ? [el] : el.querySelectorAll(".fig-badge .pulse")) {
+  if (reduced || keyJump) return;
+  for (const t of loopTargets(el)) {
     loops.unobserve(t);
     loops.observe(t);
   }
@@ -105,6 +109,37 @@ function wakeLoops() {
   }
 }
 for (const el of document.querySelectorAll(".live-run, .api-map")) watchLoops(el);
+// Home and End (and ⌘↑, ⌘↓) carry the page many screens in a few frames, further per frame than the
+// two screens of warning a paused loop gets, so a loop where the page lands was drawn for a frame or
+// two at the time it was paused at. For such a key every loop runs, unwatched, until the page has
+// stopped (the same place three times over 300 ms: a busy page can stall a smooth scroll for a
+// moment); then each is watched again, which pauses the far ones.
+function settleLoops(lastY: number, still = 0) {
+  keyJump = window.setTimeout(() => {
+    const y = scrollY;
+    if (y !== lastY || still < 1) return settleLoops(y, y === lastY ? still + 1 : 0);
+    keyJump = 0;
+    for (const el of document.querySelectorAll(".fig.live, .live-run, .api-map")) watchLoops(el);
+  }, 150);
+}
+addEventListener(
+  "keydown",
+  (e: KeyboardEvent) => {
+    const long = e.key === "Home" || e.key === "End" || (e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown"));
+    if (reduced || !long || e.defaultPrevented) return;
+    if ((e.target as HTMLElement).closest?.("input, textarea, select, [contenteditable]")) return;
+    clearTimeout(keyJump);
+    for (const el of document.querySelectorAll(".fig.live, .live-run, .api-map")) {
+      for (const t of loopTargets(el)) {
+        loops.unobserve(t);
+        far.delete(t);
+      }
+      for (const a of loopsIn(el)) release(a);
+    }
+    settleLoops(-1);
+  },
+  { capture: true, passive: true },
+);
 
 if (reduced) {
   for (const el of document.querySelectorAll(".reveal")) el.classList.add("seen");
