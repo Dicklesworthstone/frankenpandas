@@ -263,9 +263,12 @@ function passesUnmounted(target: HTMLElement) {
     return to > 0 ? y > 0 && y < to : y < 0 && y > to;
   });
 }
-// A chapter page (/speed/ and so on) is the same document, opened at its chapter.
+// A chapter page (/speed/ and so on) is the same document, opened at its chapter. The page was put
+// there as it parsed (layout.ts, landing); it is aimed again here, unless the reader has scrolled,
+// tapped or pressed a key since, which makes the place theirs.
 const opening = document.body.dataset.start;
-const startAt = opening && !location.hash ? document.getElementById(opening) : null;
+const moved = "moved" in document.documentElement.dataset;
+const startAt = opening && !location.hash && !moved ? document.getElementById(opening) : null;
 if (startAt) {
   startAt.scrollIntoView({ block: "start", behavior: "instant" });
   pin(`#${opening}`, true);

@@ -28,16 +28,52 @@ export interface Shell {
   chapters?: { id: string; label: string }[];
 }
 
+/**
+ * A chapter page is the whole document opened at one chapter, and a browser draws a document as it
+ * parses it: the top of the page first (on a phone, for about two seconds), then a jump to the
+ * chapter once the page's script runs. So the page's body stays hidden (the header shows) until the
+ * parser is past the end of the chapter: a script right after the chapter's section (`parsed`) says
+ * so. If a screen's worth of page lies below the chapter's top by then (else at DOMContentLoaded),
+ * the chapter is scrolled into place and shown, and the blocks on screen there are shown at once, as
+ * the hero is on the home page, instead of fading in. client/home.ts aims at the chapter again once
+ * the page has loaded and holds it there while figures mount, unless the reader has scrolled, tapped
+ * or pressed a key since it landed (data-moved on <html>). Not for an address with a #fragment,
+ * which the browser places itself.
+ */
+function landing(id: string) {
+  return `<script>(()=>{if(location.hash)return;const r=document.documentElement;let landed=0;function land(e){if(landed)return;const s=document.getElementById(${JSON.stringify(id)});if(s&&e.type!=="DOMContentLoaded"&&r.scrollHeight-s.getBoundingClientRect().top-scrollY<innerHeight)return;landed=1;try{if(!s)return;s.scrollIntoView({block:"start",behavior:"instant"});for(const b of s.querySelectorAll(".reveal")){const t=b.getBoundingClientRect();if(t.top<innerHeight*0.92&&t.bottom>0)b.classList.add("seen","from-above")}for(const t of["wheel","touchstart","pointerdown","keydown"])addEventListener(t,()=>r.dataset.moved="",{capture:true,passive:true,once:true})}finally{r.classList.remove("landing")}}r.classList.add("landing");addEventListener("chapterparsed",land,{once:true});addEventListener("DOMContentLoaded",land,{once:true})})()</script>`;
+}
+const parsed = `<script>dispatchEvent(new Event("chapterparsed"))</script>`;
+/** `body` with `parsed` placed right after the <section> whose id is `id` (nested sections counted). */
+function afterChapter(body: string, id: string) {
+  const at = body.indexOf(` id="${id}"`);
+  const open = body.lastIndexOf("<section", at);
+  if (at < 0 || open < 0) throw Error(`no <section id="${id}"> in the page`);
+  let depth = 0;
+  for (const m of body.slice(open).matchAll(/<section\b|<\/section>/g)) {
+    depth += m[0] === "</section>" ? -1 : 1;
+    if (!depth) {
+      const end = open + m.index + m[0].length;
+      return body.slice(0, end) + parsed + body.slice(end);
+    }
+  }
+  throw Error(`<section id="${id}"> is not closed`);
+}
+
 export const tagline =
   "FrankenPandas reimplements the pandas API in safe Rust: DataFrame, Series, indexes, groupby, merge, windows and more than a dozen file formats, checked against pandas 2.2.3 running live, and faster than pandas on 136 of 146 certified benchmark lanes. Use it as a Rust crate or from Python.";
 
+// Both fonts are preloaded. Every page sets text in the mono face in its first screen (the hero's
+// tags and map heading, a chapter's number and link), and found only once the styles are applied
+// it arrived after the first paint, when swapping it in moved the page by 3 to 5 px (a layout shift
+// on chapter pages).
 export function shell(o: Shell) {
   const description = o.description ?? tagline;
   const full = o.path === "/" ? o.title : `${o.title} · FrankenPandas`;
   const menuNav = o.nav ?? `<a href="/">Overview</a>`;
   const docs = "https://docs.rs/frankenpandas";
   const footChapters = (o.chapters ?? []).map((c) => `<a href="/${c.id}/">${escape(c.label)}</a>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#05060d"><meta name="color-scheme" content="dark"><title>${escape(full)}</title><meta name="description" content="${escape(description)}">${o.path === "/404/" ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${origin + o.path}">`}<meta property="og:type" content="website"><meta property="og:site_name" content="FrankenPandas"><meta property="og:title" content="${escape(full)}"><meta property="og:description" content="${escape(description)}"><meta property="og:url" content="${host + o.path}"><meta property="og:image" content="${host + o.share.src}"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${escape(o.share.alt)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escape(full)}"><meta name="twitter:description" content="${escape(description)}"><meta name="twitter:image" content="${host + (o.share.wide ?? o.share.src)}"><meta name="twitter:image:alt" content="${escape(o.share.alt)}"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="${o.version("/site.css")}">${o.head ?? ""}<script type="module" src="${o.version("/site.js")}"></script></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#05060d"><meta name="color-scheme" content="dark"><title>${escape(full)}</title><meta name="description" content="${escape(description)}">${o.path === "/404/" ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${origin + o.path}">`}<meta property="og:type" content="website"><meta property="og:site_name" content="FrankenPandas"><meta property="og:title" content="${escape(full)}"><meta property="og:description" content="${escape(description)}"><meta property="og:url" content="${host + o.path}"><meta property="og:image" content="${host + o.share.src}"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${escape(o.share.alt)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escape(full)}"><meta name="twitter:description" content="${escape(description)}"><meta name="twitter:image" content="${host + (o.share.wide ?? o.share.src)}"><meta name="twitter:image:alt" content="${escape(o.share.alt)}"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/fonts/mono-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="${o.version("/site.css")}">${o.head ?? ""}${o.start ? landing(o.start) : ""}<script type="module" src="${o.version("/site.js")}"></script></head>
 <body class="${o.solid ? "solid" : ""}"${o.start ? ` data-start="${o.start}"` : ""}><a class="skip" href="#${o.start ?? "main"}">Skip to content</a><header class="top"><div class="bar"><a href="/" class="brand" aria-label="FrankenPandas home">${mark}<span>FrankenPandas</span></a><nav class="chapters" aria-label="Chapters">${o.nav ?? ""}</nav><div class="tools"><a class="search-btn" href="/#look" data-search title="Search pandas' API (press /)">${icon("search")}<span class="sr">Search pandas' API</span><kbd aria-hidden="true">/</kbd></a><a class="btn sm ghost docs-btn" href="${docs}">Docs</a><a class="btn go sm" href="${repo}" aria-label="FrankenPandas on GitHub">${icon("github")}<span>GitHub</span>${icon("out", "out")}</a><details class="menu"><summary aria-label="Menu">${icon("menu")}</summary><nav aria-label="Menu">${menuNav}<a class="btn ghost" href="${docs}">Docs on docs.rs</a><a class="btn go" href="${repo}">${icon("github")}GitHub</a></nav></details></div></div><span class="progress" aria-hidden="true"><i></i></span></header>
-<main id="main">${o.body}</main><footer class="end"><div class="wrap end-grid"><div class="end-brand"><a href="/" class="brand">${mark}<span>FrankenPandas</span></a><p>pandas, rebuilt in safe Rust. Open source and developed in public. MIT License with an OpenAI/Anthropic rider. Not affiliated with the pandas project, whose library is the reference it is tested against.</p></div>${footChapters ? `<nav aria-label="Chapter pages"><h2>Chapters</h2>${footChapters}</nav>` : ""}<nav aria-label="Evidence"><h2>Evidence</h2><a href="${blob("artifacts/perf/SCORECARD.md")}">Benchmark scorecard</a><a href="${blob("crates/fp-conformance/DISCREPANCIES.md")}">Documented differences</a><a href="${blob("artifacts/api_coverage_ledger.json")}">API coverage ledger</a><a href="${blob("docs/CLAIMS.md")}">Claims and their tests</a></nav><nav aria-label="Project"><h2>Project</h2><a href="${repo}">GitHub</a><a href="https://crates.io/crates/frankenpandas">crates.io</a><a href="https://pypi.org/project/frankenpandas/">PyPI</a><a href="${docs}">docs.rs</a><a href="${blob("LICENSE")}">License</a></nav></div></footer></body></html>`;
+<main id="main">${o.start ? afterChapter(o.body, o.start) : o.body}</main><footer class="end"><div class="wrap end-grid"><div class="end-brand"><a href="/" class="brand">${mark}<span>FrankenPandas</span></a><p>pandas, rebuilt in safe Rust. Open source and developed in public. MIT License with an OpenAI/Anthropic rider. Not affiliated with the pandas project, whose library is the reference it is tested against.</p></div>${footChapters ? `<nav aria-label="Chapter pages"><h2>Chapters</h2>${footChapters}</nav>` : ""}<nav aria-label="Evidence"><h2>Evidence</h2><a href="${blob("artifacts/perf/SCORECARD.md")}">Benchmark scorecard</a><a href="${blob("crates/fp-conformance/DISCREPANCIES.md")}">Documented differences</a><a href="${blob("artifacts/api_coverage_ledger.json")}">API coverage ledger</a><a href="${blob("docs/CLAIMS.md")}">Claims and their tests</a></nav><nav aria-label="Project"><h2>Project</h2><a href="${repo}">GitHub</a><a href="https://crates.io/crates/frankenpandas">crates.io</a><a href="https://pypi.org/project/frankenpandas/">PyPI</a><a href="${docs}">docs.rs</a><a href="${blob("LICENSE")}">License</a></nav></div></footer></body></html>`;
 }

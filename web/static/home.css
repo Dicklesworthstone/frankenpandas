@@ -4,6 +4,8 @@
 .js .reveal { opacity: 0; transform: translateY(22px); }
 .js .reveal.seen { opacity: 1; transform: none; transition: opacity 0.9s var(--ease), transform 1.1s var(--ease); }
 .js .reveal.seen.from-above { transition: none; }
+/* A chapter page until its chapter is parsed and scrolled into place (layout.ts, landing). */
+.landing main, .landing footer.end { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .js .reveal { opacity: 1; transform: none; }
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-delay: 0s !important; transition-duration: 0.001ms !important; }
