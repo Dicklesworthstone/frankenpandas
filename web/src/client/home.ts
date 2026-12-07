@@ -265,14 +265,18 @@ function passesUnmounted(target: HTMLElement) {
 }
 // A chapter page (/speed/ and so on) is the same document, opened at its chapter. The page was put
 // there as it parsed (layout.ts, landing); it is aimed again here, unless the reader has scrolled,
-// tapped or pressed a key since, which makes the place theirs.
+// tapped or pressed a key since, which makes the place theirs. A reload or a step back or forward
+// is left to the browser, which puts the reader back where they were (figures hold their heights
+// from the first paint, so that place does not move under them).
+const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+const returning = nav?.type === "reload" || nav?.type === "back_forward";
 const opening = document.body.dataset.start;
 const moved = "moved" in document.documentElement.dataset;
-const startAt = opening && !location.hash && !moved ? document.getElementById(opening) : null;
+const startAt = opening && !location.hash && !moved && !returning ? document.getElementById(opening) : null;
 if (startAt) {
   startAt.scrollIntoView({ block: "start", behavior: "instant" });
   pin(`#${opening}`, true);
-} else if (location.hash) pin(location.hash, true);
+} else if (location.hash && !returning) pin(location.hash, true);
 new ResizeObserver(() => {
   if (!pinned) return;
   if (performance.now() > pinned.until) pinned = null;

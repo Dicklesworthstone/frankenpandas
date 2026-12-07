@@ -33,16 +33,76 @@ export interface Shell {
  * parses it: the top of the page first (on a phone, for about two seconds), then a jump to the
  * chapter once the page's script runs. So the page's body stays hidden (the header shows) until the
  * parser is past the end of the chapter: a script right after the chapter's section (`parsed`) says
- * so. If a screen's worth of page lies below the chapter's top by then (else at DOMContentLoaded),
- * the chapter is scrolled into place and shown, and the blocks on screen there are shown at once, as
- * the hero is on the home page, instead of fading in. client/home.ts aims at the chapter again once
- * the page has loaded and holds it there while figures mount, unless the reader has scrolled, tapped
- * or pressed a key since it landed (data-moved on <html>). Not for an address with a #fragment,
- * which the browser places itself.
+ * so. Then, with a screen's worth of page below the chapter's top (else at DOMContentLoaded) and the
+ * web fonts in (or after 1 s), the chapter is scrolled into place and shown, and the blocks on screen
+ * there are shown at once, as the hero is on the home page, instead of fading in. A font arriving
+ * after that would rewrap the text in view (a layout shift of 0.26 at 1440 px) and above it (moving
+ * the chapter by up to 46 px), hence the wait. Until the page has loaded and both fonts are in, each
+ * frame first checks the chapter's place (requestAnimationFrame: before the frame is laid out and
+ * scored; the pin in client/home.ts re-aims only after Chrome has scored it) and aims again if it
+ * moved; client/home.ts then holds the chapter while figures mount. Neither happens once the reader
+ * has scrolled, tapped or pressed a key (data-moved on <html>). Not for an address with a #fragment,
+ * which the browser places itself, nor for a reload or a step through history (below). Runs in the
+ * page as written, through toString().
  */
-function landing(id: string) {
-  return `<script>(()=>{if(location.hash)return;const r=document.documentElement;let landed=0;function land(e){if(landed)return;const s=document.getElementById(${JSON.stringify(id)});if(s&&e.type!=="DOMContentLoaded"&&r.scrollHeight-s.getBoundingClientRect().top-scrollY<innerHeight)return;landed=1;try{if(!s)return;s.scrollIntoView({block:"start",behavior:"instant"});for(const b of s.querySelectorAll(".reveal")){const t=b.getBoundingClientRect();if(t.top<innerHeight*0.92&&t.bottom>0)b.classList.add("seen","from-above")}for(const t of["wheel","touchstart","pointerdown","keydown"])addEventListener(t,()=>r.dataset.moved="",{capture:true,passive:true,once:true})}finally{r.classList.remove("landing")}}r.classList.add("landing");addEventListener("chapterparsed",land,{once:true});addEventListener("DOMContentLoaded",land,{once:true})})()</script>`;
+function landAt(id: string) {
+  // A reload or a step back or forward is left to the browser, which may put the reader back where
+  // they were (Chrome does, on a reload), and to client/home.ts, as before.
+  const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (location.hash || nav?.type === "reload" || nav?.type === "back_forward") return;
+  const root = document.documentElement;
+  const fontsIn = () => [...document.fonts].every((f) => f.status === "loaded" || f.status === "error");
+  let landed = false;
+  let waited = false;
+  let waiting = false;
+  let loaded = false;
+  addEventListener("load", () => (loaded = true), { once: true });
+  const land = (event: Event) => {
+    if (landed || waiting) return;
+    const s = document.getElementById(id);
+    const early = event.type !== "DOMContentLoaded";
+    if (s && early && root.scrollHeight - s.getBoundingClientRect().top - scrollY < innerHeight) return;
+    if (s && !waited && !fontsIn()) {
+      waiting = true;
+      const fonts = Promise.all([...document.fonts].map((f) => f.load().catch(() => f)));
+      void Promise.race([fonts, new Promise((go) => setTimeout(go, 1000))]).then(() => {
+        waiting = false;
+        waited = true;
+        land(event);
+      });
+      return;
+    }
+    landed = true;
+    try {
+      if (!s) return;
+      const aim = () => s.scrollIntoView({ block: "start", behavior: "instant" });
+      aim();
+      for (const b of s.querySelectorAll(".reveal")) {
+        const r = b.getBoundingClientRect();
+        if (r.top < innerHeight * 0.92 && r.bottom > 0) b.classList.add("seen", "from-above");
+      }
+      const at = s.getBoundingClientRect().top;
+      const t0 = performance.now();
+      const hold = () => {
+        if ("moved" in root.dataset) return;
+        if (Math.abs(s.getBoundingClientRect().top - at) > 0.5) aim();
+        if ((!loaded || !fontsIn()) && performance.now() - t0 < 15000) requestAnimationFrame(hold);
+      };
+      requestAnimationFrame(hold);
+      for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+        addEventListener(type, () => (root.dataset.moved = ""), { capture: true, passive: true, once: true });
+      }
+    } finally {
+      root.classList.remove("landing");
+    }
+  };
+  root.classList.add("landing");
+  // Whatever happens above (an old browser, a script error), the page is never left hidden.
+  setTimeout(() => root.classList.remove("landing"), 8000);
+  addEventListener("chapterparsed", land, { once: true });
+  addEventListener("DOMContentLoaded", land, { once: true });
 }
+const landing = (id: string) => `<script>(${landAt.toString()})(${JSON.stringify(id)})</script>`;
 const parsed = `<script>dispatchEvent(new Event("chapterparsed"))</script>`;
 /** `body` with `parsed` placed right after the <section> whose id is `id` (nested sections counted). */
 function afterChapter(body: string, id: string) {

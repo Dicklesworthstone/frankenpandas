@@ -216,7 +216,10 @@ emit(
 emit("robots.txt", `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 emit(
   "_headers",
-  ["/assets/*", "/fonts/*", "/wasm/*", "/data/*", "/home.*"].map((p) => `${p}\n  Cache-Control: public, max-age=31536000, immutable\n`).join("") +
+  // Content-hashed names, and site.css and site.js, which every page asks for with ?v=<hash> (asset
+  // above). Left to the default (max-age=0, must-revalidate), a returning reader's browser asked the
+  // server about the render-blocking site.css before it could draw anything.
+  ["/assets/*", "/fonts/*", "/wasm/*", "/data/*", "/home.*", "/site.css", "/site.js"].map((p) => `${p}\n  Cache-Control: public, max-age=31536000, immutable\n`).join("") +
     // Cross-origin isolation gives the figures a finer clock (5 µs instead of 100 µs) for the timings
     // they print. Everything the page loads is same-origin, so nothing is blocked by it.
     `/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n`,
