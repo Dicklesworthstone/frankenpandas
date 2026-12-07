@@ -15,7 +15,10 @@ function mount(el: HTMLElement) {
   if (!load) return;
   const started = load()
     .then((m: { default: Mount }) => m.default(el))
-    .then(() => el.classList.add("live"))
+    .then(() => {
+      el.classList.add("live");
+      watchLoops(el);
+    })
     .catch((e: unknown) => {
       console.error(`figure ${name}`, e);
       el.classList.add("failed");
@@ -40,6 +43,68 @@ const near = new IntersectionObserver(
   { rootMargin: "900px 0px" },
 );
 for (const el of document.querySelectorAll<HTMLElement>("[data-figure]")) near.observe(el);
+
+// The live dots' rings and the hero map's light sweep loop for as long as the page is open. The
+// compositor runs one while it is on screen, but one far from it is updated on the main thread, and
+// has Chrome re-layerize the whole page, in every frame drawn for any other reason (a race, a count,
+// a scroll): about 5 ms of each frame on a phone. So a loop more than two screens away is paused,
+// and set going again at the time it would have reached (its start time is kept): on screen it is
+// always where it would have been.
+const LOOPS = new Set(["pulse", "scan"]);
+/** Paused loops, and the start time each had. */
+const held = new WeakMap<Animation, CSSNumberish>();
+/** The watched elements now more than two screens away. */
+const far = new WeakSet<Element>();
+const loopsIn = (el: Element) => el.getAnimations({ subtree: true }).filter((a) => a instanceof CSSAnimation && LOOPS.has(a.animationName));
+function hold(a: Animation, el: Element) {
+  if (held.has(a) || a.playState !== "running") return;
+  // A loop that has yet to start has no start time to keep (WebKit reports one just made so): it is
+  // paused once it has started, if it is still far away.
+  if (a.startTime === null) {
+    a.ready.then(() => far.has(el) && hold(a, el), () => {});
+    return;
+  }
+  held.set(a, a.startTime);
+  a.pause();
+}
+function release(a: Animation) {
+  const start = held.get(a);
+  if (start === undefined) return;
+  held.delete(a);
+  a.startTime = start;
+}
+const loops = new IntersectionObserver(
+  (entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting) far.delete(e.target);
+      else far.add(e.target);
+      for (const a of loopsIn(e.target)) {
+        if (e.isIntersecting) release(a);
+        else hold(a, e.target);
+      }
+    }
+  },
+  { rootMargin: "200% 0px" },
+);
+/** Watches the loops in `el` (observing again reports where it is now, so a loop that started far
+ * away is paused). */
+function watchLoops(el: Element) {
+  if (reduced) return;
+  for (const t of el.matches(".live-run, .api-map") ? [el] : el.querySelectorAll(".fig-badge .pulse")) {
+    loops.unobserve(t);
+    loops.observe(t);
+  }
+}
+/** Before a jump: every loop runs at its own time again, and those still far away once the page
+ * lands are paused again. A loop met on the way is then never a frame out of step. */
+function wakeLoops() {
+  if (reduced) return;
+  for (const el of document.querySelectorAll(".fig.live, .live-run, .api-map")) {
+    for (const a of loopsIn(el)) release(a);
+    watchLoops(el);
+  }
+}
+for (const el of document.querySelectorAll(".live-run, .api-map")) watchLoops(el);
 
 if (reduced) {
   for (const el of document.querySelectorAll(".reveal")) el.classList.add("seen");
@@ -144,6 +209,7 @@ document.addEventListener("click", (e) => {
   const a = (e.target as Element).closest?.<HTMLAnchorElement>("a[href*='#']");
   const here = a && a.origin === location.origin && a.pathname === location.pathname && a.search === location.search;
   if (!here || !a.hash || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  wakeLoops();
   pin(a.hash);
   // A smooth scroll past figures that have yet to mount restarts each time one of them grows the
   // page, and a long jump crawls. Such a jump is made at once instead: the browser still follows
@@ -246,11 +312,19 @@ function countUp(el: HTMLElement) {
   const target = m ? Number(m[1]!.replace(/,/g, "")) : 0;
   if (!m || !target) return;
   const decimals = (m[1]!.split(".")[1] ?? "").length;
+  // One formatter for the whole count: toLocaleString with these options builds a new one on every
+  // call (the strings are the same), and that was half the count's script time on a phone.
+  const format = new Intl.NumberFormat("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  // The number is written into its text in place: setting textContent would make a new text node
+  // each frame, with a style and layout of its own.
+  const node = el.firstChild instanceof Text && !el.firstChild.nextSibling ? el.firstChild : null;
   const t0 = performance.now();
   const step = (now: number) => {
     const p = Math.min(1, (now - t0) / 1100);
     const v = target * (1 - (1 - p) ** 3);
-    el.textContent = p < 1 ? v.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + m[2] : text;
+    const shown = p < 1 ? format.format(v) + m[2] : text;
+    if (!node) el.textContent = shown;
+    else if (node.data !== shown) node.data = shown;
     if (p < 1) requestAnimationFrame(step);
   };
   requestAnimationFrame(step);

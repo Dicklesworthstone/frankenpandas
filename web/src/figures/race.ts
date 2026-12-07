@@ -9,6 +9,15 @@ import { part, wake } from "./lib";
 
 const STRETCH = 2600;
 
+/** A clock's new time, written into its text in place: setting textContent makes a new text node
+ * every frame, which then needs its own style and layout. */
+function tell(clock: HTMLElement, time: string) {
+  const text = clock.firstChild;
+  if (text instanceof Text && !text.nextSibling) {
+    if (text.data !== time) text.data = time;
+  } else clock.textContent = time;
+}
+
 export default function race(el: HTMLElement) {
   const lanes = raceLanes(bench);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -18,7 +27,7 @@ export default function race(el: HTMLElement) {
   const title = part(el, ".race-title");
   const track = (cls: string) => {
     const row = part(el, `.race-row.${cls}`);
-    return { row, bar: part(row, ".race-track i"), clock: part(row, ":scope > b") };
+    return { row, bar: part(row, ".race-track i"), clock: part(row, ".race-time") };
   };
   const pd = track("pd");
   const fp = track("fp");
@@ -46,8 +55,8 @@ export default function race(el: HTMLElement) {
       // Both bars are elapsed time on one scale: FrankenPandas' stops where it finished.
       pd.bar.style.width = `${p * 100}%`;
       fp.bar.style.width = `${(Math.min(t, fpEnd) / STRETCH) * 100}%`;
-      pd.clock.textContent = raceTime(l.pd_us * p);
-      fp.clock.textContent = raceTime(l.fp_us * f);
+      tell(pd.clock, raceTime(l.pd_us * p));
+      tell(fp.clock, raceTime(l.fp_us * f));
       fp.row.classList.toggle("done", f >= 1);
       pd.row.classList.toggle("done", p >= 1);
       if (p < 1) frame = requestAnimationFrame(tick);

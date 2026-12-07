@@ -226,7 +226,9 @@ export const verdictHtml = (l: RaceLane) => `<b>${fmtRatio(l.ratio)} faster</b> 
 export function raceHtml(bench: { lanes: unknown[] }) {
   const lanes = raceLanes(bench);
   const chips = `<div class="chips race-chips" role="group" aria-label="Races" inert>${lanes.map((l, i) => `<button type="button" class="chip" aria-pressed="false" data-i="${i}">${esc(`${l.workload.replace(/_/g, " ")} · ${fmtRatio(l.ratio)}`)}</button>`).join("")}</div>`;
-  const track = (name: string, cls: string) => `<div class="race-row ${cls}"><span class="race-name">${name}</span><span class="race-track"><i></i></span><b>0 ms</b></div>`;
+  // Each bar sits in a lane, and each clock's text in a box of its own: what a race changes every
+  // frame (home.css, "05 The race").
+  const track = (name: string, cls: string) => `<div class="race-row ${cls}"><span class="race-name">${name}</span><span class="race-track"><span class="race-lane"><i></i></span></span><b><span class="race-time">0 ms</span></b></div>`;
   const verdict = `<div class="race-verdict"><span role="status"></span>${lanes.map((l) => `<span aria-hidden="true">${verdictHtml(l)}</span>`).join("")}</div>`;
   return `${chips}<p class="race-title">${raceTitleHtml(lanes[0]!)}</p><div class="race-board">${track("pandas 2.2.3", "pd")}${track("FrankenPandas", "fp")}</div><div class="race-foot">${verdict}<button type="button" class="btn sm ghost" inert>Race again</button></div>`;
 }

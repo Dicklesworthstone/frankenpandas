@@ -968,6 +968,12 @@ html:not(.js) .pk-compare .pk-side + .pk-side, html:not(.js) .fig.proof .checks 
 .race-row.fp .race-name { color: var(--lime); }
 .race-track { position: relative; height: 40px; border-radius: 10px; background: rgba(190, 196, 255, 0.05); border: 1px solid var(--line); overflow: hidden; }
 .race-track i { position: absolute; inset: 0 auto 0 0; width: 0; min-width: 6px; border-radius: 9px; }
+/* A race changes a bar's width and a clock's text in every frame. Chrome cannot lay out a grid item
+   on its own, so each frame laid out the page down to them; the lane (the track's inside) and the
+   clock's text box are each sized without their content (contain: size layout), so a frame lays
+   out only them. Nothing is drawn differently. */
+.race-lane { position: absolute; inset: 0; contain: size layout; }
+.race-time { display: block; height: 1em; contain: size layout; }
 .race-row.pd .race-track i { background: linear-gradient(90deg, rgba(166, 169, 195, 0.25), rgba(166, 169, 195, 0.55)); }
 .race-row.fp .race-track i { background: linear-gradient(90deg, var(--lime), #6cc8ff); box-shadow: 0 0 26px -4px rgba(184, 244, 66, 0.7); }
 .race-row b { font: 700 18px/1 var(--mono); text-align: right; font-variant-numeric: tabular-nums; color: var(--soft); }
