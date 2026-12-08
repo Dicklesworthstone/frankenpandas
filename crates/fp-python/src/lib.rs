@@ -42024,6 +42024,10 @@ impl PySeries {
         // bins as resample, empty ones included (it raised).
         if let Some(Ok(grouper)) = by.map(|by| by.extract::<PyRef<'_, PyGrouper>>()) {
             return match (&grouper.key, &grouper.level, &grouper.freq) {
+                (None, Some(level), Some(freq)) => {
+                    let target = ResampleTarget::Series(self.inner.clone());
+                    PyResampler::time_grouper(py, target, level, freq, group_keys)?.into_py_any(py)
+                }
                 (None, None, Some(freq)) => PyResampler::new(
                     ResampleTarget::Series(self.inner.clone()),
                     freq.clone(),
@@ -57564,13 +57568,25 @@ impl PyDataFrame {
         let (by, level) = match by.map(|by| by.extract::<PyRef<'_, PyGrouper>>()) {
             Some(Ok(grouper)) => {
                 if let Some(freq) = &grouper.freq {
-                    if grouper.level.is_some() {
-                        return Err(not_implemented("groupby(Grouper(level=..., freq=...))"));
-                    }
                     let frame = match &grouper.key {
                         Some(key) => self.inner.set_index(key, true).map_err(frame_error_to_py)?,
                         None => self.inner.clone(),
                     };
+                    if let Some(level) = &grouper.level {
+                        if !as_index {
+                            return Err(not_implemented(
+                                "a time Grouper on a level with as_index=False",
+                            ));
+                        }
+                        return PyResampler::time_grouper(
+                            py,
+                            ResampleTarget::DataFrame(frame),
+                            level,
+                            freq,
+                            group_keys,
+                        )?
+                        .into_py_any(py);
+                    }
                     return PyResampler::new(
                         ResampleTarget::DataFrame(frame),
                         freq.clone(),
@@ -57586,8 +57602,8 @@ impl PyDataFrame {
                         (Some(grouper_key.as_any()), level)
                     }
                     (None, Some(name)) => {
-                        grouper_level = pyo3::types::PyString::new(py, name);
-                        (None, Some(grouper_level.as_any()))
+                        grouper_level = index_label_to_py(py, &name.label())?.into_bound(py);
+                        (None, Some(&grouper_level))
                     }
                     _ => return Err(not_implemented("this pd.Grouper form")),
                 }
@@ -87776,6 +87792,9 @@ pub struct PyResampler {
     label: Option<String>,
     origin: Option<String>,
     zone: Option<ResampleZone>,
+    /// A time Grouper bins one level, but callbacks and transforms see the
+    /// full row index in the same time order (including leading NaTs).
+    level_rows: Option<Index>,
     /// pandas' `group_keys`: an apply answering rows keys them by their bin
     /// (br-frankenpandas-jno5s).
     group_keys: bool,
@@ -87790,6 +87809,39 @@ pub struct PyResampler {
 }
 
 impl PyResampler {
+    fn time_grouper(
+        py: Python<'_>,
+        target: ResampleTarget,
+        level: &LabelName,
+        freq: &str,
+        group_keys: bool,
+    ) -> PyResult<Self> {
+        let rows = match &target {
+            ResampleTarget::Series(s) => s.index().clone(),
+            ResampleTarget::DataFrame(df) => frame_row_index(df)?,
+        };
+        let level = index_label_to_py(py, &level.label())?.into_bound(py);
+        let Some(multi) = rows.row_multiindex() else {
+            resample_level(&rows, Some(&level), false)?;
+            return Self::new(target, freq.to_owned(), None, None, None)
+                .map(|resampler| resampler.with_group_keys(group_keys));
+        };
+        let position = multiindex_level_position(multi, &level)?;
+        let axis = multi
+            .get_level_values(position)
+            .map_err(index_error_to_py)?;
+        let target = match target {
+            ResampleTarget::Series(s) => ResampleTarget::Series(
+                Series::new(s.name(), axis, s.column().clone()).map_err(frame_error_to_py)?,
+            ),
+            ResampleTarget::DataFrame(df) => {
+                ResampleTarget::DataFrame(df.with_index(axis).map_err(frame_error_to_py)?)
+            }
+        };
+        Self::new_with_rows(target, freq.to_owned(), None, None, None, Some(rows))
+            .map(|resampler| resampler.with_group_keys(group_keys))
+    }
+
     /// A resampler over `target`'s datetime index. A tz-aware index bins as
     /// pandas bins it: 'D' and calendar rules on the local calendar (its
     /// wall clock), sub-day steps in absolute time from the first day's
@@ -87801,6 +87853,17 @@ impl PyResampler {
         closed: Option<String>,
         label: Option<String>,
         origin: Option<String>,
+    ) -> PyResult<Self> {
+        Self::new_with_rows(target, freq, closed, label, origin, None)
+    }
+
+    fn new_with_rows(
+        target: ResampleTarget,
+        freq: String,
+        closed: Option<String>,
+        label: Option<String>,
+        origin: Option<String>,
+        mut level_rows: Option<Index>,
     ) -> PyResult<Self> {
         // pandas bins the rows in time order - an unsorted index taken in its
         // stable argsort, NaT first (TimeGrouper's mergesort) - so first /
@@ -87823,6 +87886,7 @@ impl PyResampler {
             ResampleTarget::Series(series) if !series.index().is_monotonic_increasing() => {
                 let order = series.index().argsort();
                 nat_rows = leading_nat(series.index(), &order);
+                level_rows = level_rows.map(|rows| rows.take(&order));
                 let at: Vec<i64> = order[nat_rows..]
                     .iter()
                     .map(|&position| i64::try_from(position).unwrap_or(i64::MAX))
@@ -87832,6 +87896,7 @@ impl PyResampler {
             ResampleTarget::DataFrame(frame) if !frame.index().is_monotonic_increasing() => {
                 let order = frame.index().argsort();
                 nat_rows = leading_nat(frame.index(), &order);
+                level_rows = level_rows.map(|rows| rows.take(&order));
                 ResampleTarget::DataFrame(
                     frame
                         .take_rows(&order[nat_rows..])
@@ -87853,6 +87918,7 @@ impl PyResampler {
                 label,
                 origin,
                 zone: None,
+                level_rows,
                 group_keys: false,
                 nat_rows,
                 layout: Arc::default(),
@@ -87897,6 +87963,7 @@ impl PyResampler {
                 wall: !sub_day,
                 rows: index,
             }),
+            level_rows,
             group_keys: false,
             nat_rows,
             layout: Arc::default(),
@@ -87966,6 +88033,11 @@ impl PyResampler {
     /// source's instants, not the naive clock its bins read), for
     /// row-level results.
     fn source_rows_series(&self, series: &Series) -> PyResult<Series> {
+        if let Some(rows) = &self.level_rows {
+            let index = rows.slice(self.nat_rows, series.len());
+            return Series::new(series.name(), index, series.column().clone())
+                .map_err(frame_error_to_py);
+        }
         match &self.zone {
             Some(rz) => Series::new(series.name(), rz.rows.clone(), series.column().clone())
                 .map_err(frame_error_to_py),
@@ -87975,6 +88047,16 @@ impl PyResampler {
 
     /// The target frame under the source's own row labels.
     fn source_rows_frame(&self, frame: &DataFrame) -> PyResult<DataFrame> {
+        if let Some(rows) = &self.level_rows {
+            let index = rows.slice(self.nat_rows, frame.len());
+            let frame = frame.with_index(index.clone()).map_err(frame_error_to_py)?;
+            return match index.row_multiindex() {
+                Some(levels) => frame
+                    .with_row_multiindex(levels.clone())
+                    .map_err(frame_error_to_py),
+                None => Ok(frame),
+            };
+        }
         match &self.zone {
             Some(rz) => frame.with_index(rz.rows.clone()).map_err(frame_error_to_py),
             None => Ok(frame.clone()),
@@ -88058,6 +88140,7 @@ impl PyResampler {
             label: self.label.clone(),
             origin: self.origin.clone(),
             zone: self.zone.clone(),
+            level_rows: self.level_rows.clone(),
             group_keys: self.group_keys,
             nat_rows: self.nat_rows,
             layout: Arc::default(),
@@ -88071,12 +88154,16 @@ impl PyResampler {
         if self.nat_rows == 0 {
             return Ok(series);
         }
-        let mut labels = vec![IndexLabel::Datetime64(fp_types::Timestamp::NAT); self.nat_rows];
-        labels.extend(series.index().labels().iter().cloned());
-        let index = Index::new(labels)
-            .set_names(series.index().name().cloned())
-            .with_tz(series.index().tz())
-            .map_err(index_error_to_py)?;
+        let index = if let Some(rows) = &self.level_rows {
+            rows.clone()
+        } else {
+            let mut labels = vec![IndexLabel::Datetime64(fp_types::Timestamp::NAT); self.nat_rows];
+            labels.extend(series.index().labels().iter().cloned());
+            Index::new(labels)
+                .set_names(series.index().name().cloned())
+                .with_tz(series.index().tz())
+                .map_err(index_error_to_py)?
+        };
         let mut values = vec![Scalar::Null(NullKind::NaN); self.nat_rows];
         values.extend(series.column().values().iter().cloned());
         let mut column = Column::from_values(values).map_err(column_error_to_py)?;
@@ -88649,6 +88736,7 @@ impl PyResampler {
             label: self.label.clone(),
             origin: self.origin.clone(),
             zone: self.zone.clone(),
+            level_rows: self.level_rows.clone(),
             group_keys: self.group_keys,
             nat_rows: self.nat_rows,
             layout: Arc::clone(&self.layout),
@@ -101640,8 +101728,7 @@ impl PyIndexSlice {
 pub struct PyGrouper {
     #[pyo3(get)]
     pub key: Option<String>,
-    #[pyo3(get)]
-    pub level: Option<String>,
+    level: Option<LabelName>,
     #[pyo3(get)]
     pub freq: Option<String>,
     #[pyo3(get)]
@@ -101658,20 +101745,30 @@ impl PyGrouper {
     #[pyo3(signature = (key=None, level=None, freq=None, axis=0, sort=false, dropna=true))]
     fn new(
         key: Option<String>,
-        level: Option<String>,
+        level: Option<&Bound<'_, PyAny>>,
         freq: Option<String>,
         axis: Option<i64>,
         sort: Option<bool>,
         dropna: Option<bool>,
-    ) -> Self {
-        Self {
+    ) -> PyResult<Self> {
+        if key.is_some() && level.is_some_and(|value| !value.is_none()) {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "The Grouper cannot specify both a key and a level!",
+            ));
+        }
+        Ok(Self {
             key,
-            level,
+            level: level.map(py_axis_name).transpose()?.flatten(),
             freq,
             axis: axis.unwrap_or(0),
             sort: sort.unwrap_or(false),
             dropna: dropna.unwrap_or(true),
-        }
+        })
+    }
+
+    #[getter]
+    fn level(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        axis_name_to_py(py, self.level.as_ref())
     }
 
     fn __repr__(&self) -> String {
