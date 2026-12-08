@@ -1014,51 +1014,11 @@ impl Ord for JoinKeyComponent {
                     ord
                 }
             }
-            (Present(IndexLabel::Timedelta64(a)), FloatBits(bits)) => {
-                let ord = (*a as f64).total_cmp(&f64::from_bits(*bits));
-                if ord == Ordering::Equal {
-                    Ordering::Less
-                } else {
-                    ord
-                }
-            }
-            (FloatBits(bits), Present(IndexLabel::Timedelta64(a))) => {
-                let ord = f64::from_bits(*bits).total_cmp(&(*a as f64));
-                if ord == Ordering::Equal {
-                    Ordering::Greater
-                } else {
-                    ord
-                }
-            }
-            (Present(IndexLabel::Datetime64(a)), FloatBits(bits)) => {
-                let ord = (*a as f64).total_cmp(&f64::from_bits(*bits));
-                if ord == Ordering::Equal {
-                    Ordering::Less
-                } else {
-                    ord
-                }
-            }
-            (FloatBits(bits), Present(IndexLabel::Datetime64(a))) => {
-                let ord = f64::from_bits(*bits).total_cmp(&(*a as f64));
-                if ord == Ordering::Equal {
-                    Ordering::Greater
-                } else {
-                    ord
-                }
-            }
             (FloatBits(a_bits), FloatBits(b_bits)) => {
                 f64::from_bits(*a_bits).total_cmp(&f64::from_bits(*b_bits))
             }
             (FloatBits(_), Present(IndexLabel::Utf8(_))) => Ordering::Less,
             (Present(IndexLabel::Utf8(_)), FloatBits(_)) => Ordering::Greater,
-            // Extension values follow strings and integers, so they must
-            // also follow floats to keep mixed-key comparisons transitive.
-            (FloatBits(_), Present(IndexLabel::Period(_) | IndexLabel::Interval(_))) => {
-                Ordering::Less
-            }
-            (Present(IndexLabel::Period(_) | IndexLabel::Interval(_)), FloatBits(_)) => {
-                Ordering::Greater
-            }
             // Float64/Bool index labels (br-frankenpandas-i10en). Join key
             // extraction maps float keys to FloatBits and bool keys to Int64, so
             // a Present(Float64)/Present(Bool) join key is unreachable today;
@@ -1073,12 +1033,13 @@ impl Ord for JoinKeyComponent {
 }
 
 /// Stable per-variant fallback for comparisons without a dedicated arm.
-/// Numeric keys and their relation to extension keys are handled above.
+/// Integral and fractional numeric keys share a rank and compare by value above.
+/// Every other rank is a separate type, including temporal nanoseconds.
 fn join_component_rank(c: &JoinKeyComponent) -> u8 {
     use JoinKeyComponent::{FloatBits, Missing, NumberedHost, Present};
     match c {
         NumberedHost(_) => 0,
-        Present(IndexLabel::Int64(_)) => 1,
+        Present(IndexLabel::Int64(_)) | FloatBits(_) => 1,
         Present(IndexLabel::Float64(_)) => 2,
         Present(IndexLabel::Bool(_)) => 3,
         Present(IndexLabel::Utf8(_)) => 4,
@@ -1088,8 +1049,7 @@ fn join_component_rank(c: &JoinKeyComponent) -> u8 {
         Present(IndexLabel::Period(_)) => 8,
         Present(IndexLabel::Interval(_)) => 9,
         Present(IndexLabel::Null(_)) => 10,
-        FloatBits(_) => 11,
-        Missing => 12,
+        Missing => 11,
     }
 }
 
@@ -25078,10 +25038,15 @@ mod extension_join_key_tests {
     fn extension_key_order_is_transitive_with_floats_and_strings() {
         let keys = [
             Scalar::Int64(0),
+            Scalar::Float64(-0.5),
             Scalar::Float64(0.5),
+            Scalar::Float64(f64::INFINITY),
             Scalar::Utf8("key".to_owned()),
+            Scalar::Timedelta64(-1),
+            Scalar::Datetime64(0),
             period(0),
             interval(0),
+            Scalar::Null(NullKind::NaN),
         ]
         .map(|value| super::scalar_to_key_component(&value));
         for left in &keys {
@@ -25096,6 +25061,38 @@ mod extension_join_key_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mixed_object_outer_merge_uses_consistent_key_order() {
+        let keys = vec![
+            Scalar::Timedelta64(-1),
+            Scalar::Float64(0.5),
+            Scalar::Utf8("x".to_owned()),
+            Scalar::Datetime64(-1),
+            Scalar::Int64(0),
+        ];
+        let left = frame_column(Column::from_object_values(keys.clone()), "left_row");
+        let right = frame_column(Column::from_object_values(keys), "right_row");
+        let merged = merge_dataframes_on_with_options(
+            &left,
+            &right,
+            &["key"],
+            &["key"],
+            JoinType::Outer,
+            MergeExecutionOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            row_pairs(&merged),
+            vec![
+                (Some(4.0), Some(4.0)),
+                (Some(1.0), Some(1.0)),
+                (Some(2.0), Some(2.0)),
+                (Some(0.0), Some(0.0)),
+                (Some(3.0), Some(3.0)),
+            ]
+        );
     }
 
     #[test]
