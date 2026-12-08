@@ -1616,16 +1616,19 @@ fn try_groupby_nunique_dense_int64(
     }
     // value_span is 1 (a dummy, unused) when every value is missing.
     let value_span = if saw_value {
-        (i128::from(v_max) - i128::from(v_min) + 1) as usize
+        i128::from(v_max) - i128::from(v_min) + 1
     } else {
         1
     };
-    let cells = (key_span as i128) * (value_span as i128);
+    // The full i64 domain spans 2^64 values. Check the budget before
+    // narrowing either dimension to a platform-sized index.
+    let cells = (key_span as i128) * value_span;
     if cells > (1_i128 << 24) {
         return None;
     }
 
-    let mut seen = vec![false; cells as usize];
+    let value_span = usize::try_from(value_span).ok()?;
+    let mut seen = vec![false; usize::try_from(cells).ok()?];
     let mut nunique = vec![0_i64; key_span];
     let mut first_seen = vec![false; key_span];
     let mut ordering = Vec::<i64>::new();
@@ -3973,6 +3976,33 @@ mod tests {
                 .expect("last");
             assert_eq!(l.values(), exp_last.as_slice(), "last vals {ctx}");
         }
+    }
+
+    #[test]
+    fn grouped_distinct_counts_cover_the_full_signed_integer_domain() {
+        let index = Index::from_range(0, 5, 1);
+        let keys = Series::new(
+            "key",
+            index.clone(),
+            Column::from_i64_values(vec![1, 0, 1, 0, 1]),
+        )
+        .unwrap();
+        let values = Series::new(
+            "value",
+            index,
+            Column::from_i64_values(vec![i64::MIN, i64::MAX, 0, i64::MAX, i64::MAX]),
+        )
+        .unwrap();
+        let result = groupby_nunique(
+            &keys,
+            &values,
+            GroupByOptions::default(),
+            &RuntimePolicy::strict(),
+            &mut EvidenceLedger::new(),
+        )
+        .unwrap();
+        assert_eq!(result.index().labels(), &[0_i64.into(), 1_i64.into()]);
+        assert_eq!(result.values(), &[Scalar::Int64(1), Scalar::Int64(3)]);
     }
 
     #[test]
