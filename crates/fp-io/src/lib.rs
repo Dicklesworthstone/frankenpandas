@@ -10301,6 +10301,17 @@ fn try_write_json_split_typed(frame: &DataFrame, precision: u32) -> Option<Strin
     Some(out)
 }
 
+fn validate_json_column_keys(frame: &DataFrame, orient: &str) -> Result<(), IoError> {
+    let names = frame.column_names();
+    let mut seen = std::collections::HashSet::with_capacity(names.len());
+    if !names.iter().all(|name| seen.insert(name.as_str())) {
+        return Err(IoError::JsonFormat(format!(
+            "DataFrame columns must be unique for orient='{orient}'."
+        )));
+    }
+    Ok(())
+}
+
 /// `frame` as `to_json(orient)` text, floats at pandas' default
 /// `double_precision` (10).
 pub fn write_json_string(frame: &DataFrame, orient: JsonOrient) -> Result<String, IoError> {
@@ -10343,13 +10354,7 @@ pub fn write_json_string_with_precision(
         JsonOrient::Split | JsonOrient::Values => None,
     };
     if let Some(keyed) = keyed {
-        let names = frame.column_names();
-        let mut seen = std::collections::HashSet::with_capacity(names.len());
-        if !names.iter().all(|name| seen.insert(name.as_str())) {
-            return Err(IoError::JsonFormat(format!(
-                "DataFrame columns must be unique for orient='{keyed}'."
-            )));
-        }
+        validate_json_column_keys(frame, keyed)?;
     }
     // Every column by position (split / values keep repeated keys apart).
     let columns: Vec<Option<&Column>> = (0..frame.num_columns())
@@ -10921,6 +10926,7 @@ pub fn write_jsonl_string_with_precision(
     frame: &DataFrame,
     precision: u32,
 ) -> Result<String, IoError> {
+    validate_json_column_keys(frame, "records")?;
     // Typed streaming fast path (\n-joined row objects, no enclosing array);
     // falls back to the serde tree below on anything it can't handle.
     if let Some(s) = try_write_json_records_typed(frame, true, precision) {
@@ -27902,6 +27908,27 @@ mod tests {
         let output = write_json_string(&frame, JsonOrient::Columns).expect("write");
         let frame2 = read_json_str(&output, JsonOrient::Columns).expect("re-read");
         assert_eq!(frame2.index().labels(), frame.index().labels());
+    }
+
+    #[test]
+    fn json_lines_rejects_repeated_keys_before_writing_any_records() {
+        let frame = DataFrame::new_with_column_order(
+            Index::default_range(1),
+            fp_frame::ColumnStore::from_pairs([
+                ("x".to_owned(), Column::from_i64_values(vec![10])),
+                ("x".to_owned(), Column::from_i64_values(vec![20])),
+            ]),
+            vec!["x".to_owned(), "x".to_owned()],
+        )
+        .expect("duplicate column fixture");
+        let err = write_jsonl_string(&frame).expect_err("one JSON key cannot hold both columns");
+        assert!(
+            matches!(err, IoError::JsonFormat(msg) if msg == "DataFrame columns must be unique for orient='records'.")
+        );
+        assert_eq!(
+            write_json_string(&frame, JsonOrient::Values).unwrap(),
+            "[[10,20]]"
+        );
     }
 
     #[test]
