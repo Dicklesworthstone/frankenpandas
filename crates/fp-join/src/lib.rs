@@ -427,17 +427,29 @@ fn reindex_join_column_with_invented_gap(
 /// position gives exactly that split, so no all-valid guard belongs here — that
 /// guard governs the numeric WIDENING above, not the marker.
 ///
-/// ⚠️ pandas ALSO widens a numpy `bool` lane to object when it takes a gap. That
-/// is a dtype change FrankenPandas does not make (it keeps `DType::Bool` with the
-/// position invalid), and no fixture covers it; only the marker is corrected
-/// here. Left as-is deliberately rather than folded in unmeasured — widening bool
-/// touches br-frankenpandas-lufpu's bool-family contract and needs its own probe.
+/// A numpy bool column cannot represent NaN. Widen only the side that gains
+/// a gap to object, retaining bool cells. The nullable boolean dtype has its
+/// own missing representation and follows the regular typed gather.
 ///
 /// (br-frankenpandas-nywa8)
 fn reindex_non_numeric_join_column_with_invented_gap(
     column: &Column,
     positions: &[Option<usize>],
 ) -> Result<Column, ColumnError> {
+    if column.dtype() == DType::Bool
+        && positions
+            .iter()
+            .any(|slot| slot.is_none_or(|row| row >= column.len()))
+    {
+        let values = positions
+            .iter()
+            .map(|slot| {
+                slot.and_then(|row| column.scalar_at(row))
+                    .unwrap_or(Scalar::Null(fp_types::NullKind::NaN))
+            })
+            .collect();
+        return Ok(Column::from_object_values(values));
+    }
     if !matches!(
         column.dtype(),
         fp_types::DType::Utf8 | fp_types::DType::Bool | fp_types::DType::Categorical

@@ -47,6 +47,26 @@ def assert_temporal_merge_equal(actual, expected):
 
 
 @pytest.mark.parametrize("how", ("outer", "inner", "left", "right"))
+@pytest.mark.parametrize("dtype", ("bool", "boolean"))
+def test_merge_boolean_gaps_preserve_python_values_and_dtype(how, dtype, indicator):
+    def run(module):
+        left = module.DataFrame({"k": [1, 2], "a": module.Series([True, False], dtype=dtype)})
+        right = module.DataFrame({"k": [2, 3], "b": module.Series([False, True], dtype=dtype)})
+        return left.merge(right, on="k", how=how, indicator=indicator)
+
+    actual, expected = run(fp), run(pd)
+    for name in ("a", "b"):
+        assert str(actual[name].dtype) == str(expected[name].dtype)
+        for value, oracle in zip(actual[name].tolist(), expected[name].tolist(), strict=True):
+            if oracle is pd.NA:
+                assert value is fp.NA
+            elif isinstance(oracle, float) and math.isnan(oracle):
+                assert isinstance(value, float) and math.isnan(value)
+            else:
+                assert isinstance(value, (bool, np.bool_)) and value == oracle
+
+
+@pytest.mark.parametrize("how", ("outer", "inner", "left", "right"))
 @pytest.mark.parametrize("fill_method", (None, "ffill"))
 @pytest.mark.parametrize("keys", ("shared", "different", "inferred", "composite"))
 def test_ordered_merge_independent_keys_direction_and_source_fill(how, fill_method, keys):
