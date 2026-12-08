@@ -26727,6 +26727,24 @@ impl Column {
     ///
     /// Matches np.put(). Returns a new column with values replaced at indices.
     pub fn put(&self, indices: &[usize], values: &[Scalar]) -> Result<Self, ColumnError> {
+        let written = self.put_values(indices, values)?;
+        // The backing type of int8 through uint64 is Int64. Rebuilding the
+        // backing buffer must keep the logical width when all writes fit it.
+        // Check the incoming cells only; the source already satisfies its width.
+        if let Some(width) = self.width
+            && !width.is_float()
+            && width.fits_storage(&written.dtype)
+            && values.iter().all(|value| match value {
+                Scalar::Int64(integer) => width.holds_int(*integer),
+                missing => self.dtype.is_nullable() && missing.is_missing(),
+            })
+        {
+            return Ok(written.with_width_unchecked(width));
+        }
+        Ok(written)
+    }
+
+    fn put_values(&self, indices: &[usize], values: &[Scalar]) -> Result<Self, ColumnError> {
         if indices.len() != values.len() {
             return Err(ColumnError::LengthMismatch {
                 left: indices.len(),
