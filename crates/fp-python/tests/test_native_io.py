@@ -338,6 +338,24 @@ def test_to_parquet_without_a_path_returns_parquet_bytes():
     assert payload[:4] == b"PAR1" and payload[-4:] == b"PAR1"
 
 
+def test_read_parquet_projection_preserves_multiindex(tmp_path):
+    frame = fpd.DataFrame({
+        "site": ["a", "a", "b"], "day": [1, 2, 1],
+        "x": [2, 3, 5], "y": [7, 11, 13],
+    }).set_index(["site", "day"])
+    path = tmp_path / "indexed.parquet"
+    frame.to_parquet(path)
+    for source in (path, path.read_bytes()):
+        result = fpd.read_parquet(source, columns=["y", "x"])
+        assert list(result.columns) == ["y", "x"]
+        assert result["x"].tolist() == [2, 3, 5]
+        assert result.index.tolist() == [("a", 1), ("a", 2), ("b", 1)]
+        assert list(result.index.names) == ["site", "day"]
+        index_only = fpd.read_parquet(source, columns=[])
+        assert index_only.shape == (3, 0)
+        assert index_only.index.tolist() == result.index.tolist()
+
+
 def test_arrow_writers_keep_a_label_index(tmp_path):
     # TEST-CHANGE (br-frankenpandas-rc0923-epic-rust-parity-bugs-4qg5w.22):
     # the writers refused a label index (NotImplementedError); they now write

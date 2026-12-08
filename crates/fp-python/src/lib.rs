@@ -93668,11 +93668,28 @@ fn read_parquet(
         ],
     )?;
     reject_unsupported_kwargs("read_parquet", kwargs, &[])?;
-    let bytes = py_input_bytes(path)?;
-    let frame = fp_io::read_parquet_bytes(&bytes).map_err(io_error_to_py)?;
-    Ok(PyDataFrame {
-        inner: select_columns_arg(frame, columns)?,
-    })
+    let columns = columns
+        .map(|cols| cols.extract::<Vec<String>>())
+        .transpose()?;
+    // Local Parquet files support random access, so the decoder can skip
+    // unrequested column chunks. Outer compression still needs decompression
+    // before random access is possible.
+    let source_path = if path.is_instance_of::<pyo3::types::PyString>()
+        || (!path.hasattr("read")? && path.hasattr("__fspath__")?)
+    {
+        Some(py_fspath(path)?)
+    } else {
+        None
+    };
+    let result = match source_path.filter(|name| compression_by_extension(name).is_none()) {
+        Some(name) => fp_io::read_parquet_columns(std::path::Path::new(&name), columns.as_deref()),
+        None => fp_io::read_parquet_columns_from_bytes(py_input_bytes(path)?, columns.as_deref()),
+    };
+    let inner = result.map_err(|error| match error {
+        fp_io::IoError::Frame(error) if columns.is_some() => loc_key_error(error),
+        other => io_error_to_py(other),
+    })?;
+    Ok(PyDataFrame { inner })
 }
 
 /// pandas' `merge` keywords after `left`/`right` (see `merge_impl`).

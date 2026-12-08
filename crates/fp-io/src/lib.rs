@@ -12619,9 +12619,24 @@ pub fn write_parquet_bytes_with_compression(
 
 /// Read a DataFrame from in-memory Parquet bytes.
 pub fn read_parquet_bytes(data: &[u8]) -> Result<DataFrame, IoError> {
-    let b = bytes::Bytes::from(data.to_vec());
-    let builder =
-        ParquetRecordBatchReaderBuilder::try_new(b).map_err(|e| IoError::Parquet(e.to_string()))?;
+    read_parquet_source(bytes::Bytes::copy_from_slice(data), None)
+}
+
+/// Read selected columns from an owned Parquet buffer, in the requested order.
+/// Physical index fields recorded in pandas metadata are read alongside them.
+pub fn read_parquet_columns_from_bytes(
+    data: Vec<u8>,
+    columns: Option<&[String]>,
+) -> Result<DataFrame, IoError> {
+    read_parquet_source(bytes::Bytes::from(data), columns)
+}
+
+fn read_parquet_source<T: parquet::file::reader::ChunkReader + 'static>(
+    source: T,
+    columns: Option<&[String]>,
+) -> Result<DataFrame, IoError> {
+    let builder = ParquetRecordBatchReaderBuilder::try_new(source)
+        .map_err(|e| IoError::Parquet(e.to_string()))?;
     // Read the whole file as ONE record batch instead of the default 1024-row
     // batches: a 1M-row file otherwise yields ~1000 tiny batches, each turned into
     // a DataFrame and then concatenated — the many-batch + concat overhead (not
@@ -12698,18 +12713,52 @@ pub fn read_parquet_bytes(data: &[u8]) -> Result<DataFrame, IoError> {
         None
     };
     let batch_size = total_rows.clamp(1, 16 * 1024 * 1024);
-    let schema = builder.schema().clone();
+    // Legacy files validate their declared leading index fields against the
+    // full physical layout. Preserve that check before selecting columns.
+    let builder = if let Some(columns) = columns.filter(|_| legacy_metadata.is_none()) {
+        let metadata = pandas_metadata
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let index_fields = metadata
+            .as_ref()
+            .and_then(|meta| meta["index_columns"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str);
+        let wanted: HashSet<&str> = columns
+            .iter()
+            .map(String::as_str)
+            .chain(index_fields)
+            .collect();
+        let roots = builder
+            .schema()
+            .fields()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, field)| wanted.contains(field.name().as_str()).then_some(i));
+        let mask = parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), roots);
+        builder.with_projection(mask)
+    } else {
+        builder
+    };
     let reader = builder
         .with_batch_size(batch_size)
         .build()
         .map_err(|e| IoError::Parquet(e.to_string()))?;
-
-    read_arrow_batches(
+    let schema = arrow::record_batch::RecordBatchReader::schema(&reader);
+    let frame = read_arrow_batches(
         reader.map(|batch| batch.map_err(|error| IoError::Parquet(error.to_string()))),
         schema,
         pandas_metadata.as_deref(),
         legacy_metadata.as_deref(),
-    )
+    )?;
+    match columns {
+        Some(names) => {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            Ok(frame.select_columns(&names)?)
+        }
+        None => Ok(frame),
+    }
 }
 
 /// Write a DataFrame to a Parquet file.
@@ -12721,8 +12770,12 @@ pub fn write_parquet(frame: &DataFrame, path: &Path) -> Result<(), IoError> {
 
 /// Read a DataFrame from a Parquet file.
 pub fn read_parquet(path: &Path) -> Result<DataFrame, IoError> {
-    let data = std::fs::read(path)?;
-    read_parquet_bytes(&data)
+    read_parquet_columns(path, None)
+}
+
+/// Read selected columns directly from a Parquet file, in the requested order.
+pub fn read_parquet_columns(path: &Path, columns: Option<&[String]>) -> Result<DataFrame, IoError> {
+    read_parquet_source(std::fs::File::open(path)?, columns)
 }
 
 // ── ORC I/O ────────────────────────────────────────────────────────────────
@@ -29242,6 +29295,40 @@ mod tests {
                 .is_missing(),
             "fallback must preserve the parquet null as a missing Float64"
         );
+    }
+
+    #[test]
+    fn parquet_projection_skips_unsupported_fields_and_preserves_row_count() {
+        use std::sync::Arc;
+
+        use arrow::array::{ArrayRef, BinaryArray, Int64Array, RecordBatch};
+        use parquet::arrow::ArrowWriter;
+
+        let batch = RecordBatch::try_from_iter([
+            (
+                "payload",
+                Arc::new(BinaryArray::from_vec(vec![b"x", b"y"])) as ArrayRef,
+            ),
+            ("id", Arc::new(Int64Array::from(vec![50, 60])) as ArrayRef),
+        ])
+        .unwrap();
+        let mut bytes = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut bytes, batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        let selected = ["id".to_owned()];
+        let projected = super::read_parquet_columns_from_bytes(bytes.clone(), Some(&selected))
+            .expect("project id without decoding the binary payload");
+        assert_eq!(
+            projected.column("id").unwrap().values(),
+            &[Scalar::Int64(50), Scalar::Int64(60)]
+        );
+        assert!(projected.column("payload").is_none());
+        let empty = super::read_parquet_columns_from_bytes(bytes.clone(), Some(&[])).unwrap();
+        assert_eq!(empty.shape(), (2, 0));
+        let missing = ["absent".to_owned()];
+        assert!(super::read_parquet_columns_from_bytes(bytes, Some(&missing)).is_err());
     }
 
     #[test]
