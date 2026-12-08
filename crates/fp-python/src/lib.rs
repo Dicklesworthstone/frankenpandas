@@ -89090,57 +89090,31 @@ impl PyResampler {
 
     #[getter]
     fn indices<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let (labels, bins) = self.bins()?;
+        let labels = row_index_to_py(py, &labels)?.into_bound(py);
         let dict = PyDict::new(py);
-        let len = match &self.target {
-            ResampleTarget::Series(s) => s.len(),
-            ResampleTarget::DataFrame(df) => df.len(),
-        };
-        let first_val = self.first(py, false)?;
-        let first_bound = first_val.bind(py);
-        let idx_obj = first_bound.getattr("index")?;
-        let bucket_count = idx_obj.len()?;
-        if bucket_count == 0 || len == 0 {
-            return Ok(dict);
-        }
-        for bucket_idx in 0..bucket_count {
-            let b_lbl = idx_obj.get_item(bucket_idx)?;
-            let row_indices = if bucket_idx == 0 {
-                (0..(len / bucket_count.max(1)).max(1))
-                    .map(|x| x as i64)
-                    .collect::<Vec<_>>()
-            } else {
-                let start = bucket_idx * len / bucket_count;
-                let end = if bucket_idx + 1 == bucket_count {
-                    len
-                } else {
-                    (bucket_idx + 1) * len / bucket_count
-                };
-                (start..end).map(|x| x as i64).collect::<Vec<_>>()
-            };
-            dict.set_item(b_lbl, PyList::new(py, &row_indices)?)?;
+        for (bin, rows) in bins.iter().enumerate() {
+            if !rows.is_empty() {
+                // pandas reports positions in its sorted input, including the leading NaTs.
+                dict.set_item(
+                    labels.get_item(bin)?,
+                    PyList::new(py, rows.iter().map(|row| row + self.nat_rows))?,
+                )?;
+            }
         }
         Ok(dict)
     }
 
     #[getter]
     fn groups<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let (labels, bins) = self.bins()?;
+        let labels = row_index_to_py(py, &labels)?.into_bound(py);
         let dict = PyDict::new(py);
-        let first_val = self.first(py, false)?;
-        let first_bound = first_val.bind(py);
-        let idx_obj = first_bound.getattr("index")?;
-        let bucket_count = idx_obj.len()?;
-        let len = match &self.target {
-            ResampleTarget::Series(s) => s.len(),
-            ResampleTarget::DataFrame(df) => df.len(),
-        };
-        for i in 0..bucket_count {
-            let b_lbl = idx_obj.get_item(i)?;
-            let end = if i + 1 == bucket_count {
-                len
-            } else {
-                (i + 1) * len / bucket_count.max(1)
-            };
-            dict.set_item(b_lbl, end as i64)?;
+        let mut end = self.nat_rows;
+        for (bin, rows) in bins.iter().enumerate() {
+            // Empty bins share the previous bin's exclusive end.
+            end += rows.len();
+            dict.set_item(labels.get_item(bin)?, end)?;
         }
         Ok(dict)
     }
