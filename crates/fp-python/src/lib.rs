@@ -45132,9 +45132,7 @@ impl PySeries {
 
     /// pandas' default orient for a Series is "index" (`{"0": 1.5, ...}`);
     /// this defaulted to "records". (4qg5w.19)
-    /// See `write_json_py` for the keywords honoured (fvsao.5). pandas writes
-    /// a Series' JSON Lines as one bare value per line, which fp-io's records
-    /// writer does not produce yet.
+    /// With records orientation, JSON Lines writes one Series value per line.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (path_or_buf=None, *, orient=None, date_format=None, double_precision=10, force_ascii=true, date_unit="ms", default_handler=None, lines=false, compression=Some("infer"), index=None, indent=None, storage_options=None, mode="w"))]
     fn to_json(
@@ -45170,9 +45168,6 @@ impl PySeries {
             orient,
             &args,
             |lines, options| {
-                if lines {
-                    return Err(not_implemented("Series.to_json(lines=True)"));
-                }
                 // A column of dates writes as their instants (fvsao.67), in
                 // date_format / date_unit.
                 let series = Python::attach(|py| {
@@ -45209,10 +45204,15 @@ impl PySeries {
                     }
                     _ => frame.index().clone(),
                 };
-                Series::new(series.name(), index, column)
+                let text = Series::new(series.name(), index, column)
                     .map_err(frame_error_to_py)?
                     .to_json_with_options(series_orient, options)
-                    .map_err(frame_error_to_py)
+                    .map_err(frame_error_to_py)?;
+                Ok(if lines {
+                    json_lines_of_records(&text)
+                } else {
+                    text
+                })
             },
         )
     }
@@ -93323,8 +93323,23 @@ fn read_json(
     if orient == Some("table") {
         return json_table_frame(py, &text);
     }
+    // pandas 2.2 takes the first n physical lines before skipping blanks.
+    // A zero limit is treated like an omitted limit by its JSON reader.
+    let text = match nrows.filter(|&limit| limit > 0) {
+        Some(limit) => text.lines().take(limit).collect::<Vec<_>>().join("\n"),
+        None => text,
+    };
     let parsed: Bound<'_, PyAny> = if typ == "series" {
-        let data = py.import("json")?.call_method1("loads", (&text,))?;
+        let loads = py.import("json")?.getattr("loads")?;
+        let data = if lines {
+            let records = PyList::empty(py);
+            for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+                records.append(loads.call1((line,))?)?;
+            }
+            records.into_any()
+        } else {
+            loads.call1((&text,))?
+        };
         match orient.unwrap_or("index") {
             "split" => {
                 let keywords = PyDict::new(py);
@@ -93345,15 +93360,6 @@ fn read_json(
             }
         }
     } else if lines {
-        let text = match nrows {
-            Some(nrows) => text
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .take(nrows)
-                .collect::<Vec<_>>()
-                .join("\n"),
-            None => text,
-        };
         let frame = fp_io::read_jsonl_str(&text).map_err(io_error_to_py)?;
         Bound::new(py, PyDataFrame { inner: frame })?.into_any()
     } else {
@@ -112448,8 +112454,8 @@ fn json_lines_of_records(records: &str) -> String {
         }
         match ch {
             '"' => in_string = true,
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
                 out.push('\n');
                 continue;
