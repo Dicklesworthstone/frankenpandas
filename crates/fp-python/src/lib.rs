@@ -112172,20 +112172,13 @@ fn write_csv_py(
         options.header = false;
     }
     let text = fp_io::write_csv_string_with_options(frame, &options).map_err(io_error_to_py)?;
-    // A compressed file - by the path's extension under 'infer', or the
-    // method given - is the text compressed as pandas writes it (it was
-    // refused; br-frankenpandas-jn2nd).
-    if let Some(target) = path_or_buf.filter(|target| !target.is_none())
-        && let Some((path, method)) = compressed_write_target("to_csv", args.compression, target)?
-    {
-        if args.mode == "a" {
-            return Err(not_implemented("to_csv(mode='a') to a compressed file"));
-        }
-        let data = compressed(target.py(), (header + &text).as_bytes(), &method, &path)?;
-        std::fs::write(&path, data).map_err(|e| io_error_to_py(fp_io::IoError::Io(e)))?;
-        return Ok(None);
-    }
-    write_text_target(path_or_buf, header + &text, args.mode == "a")
+    write_tabular_text(
+        method,
+        path_or_buf,
+        header + &text,
+        args.compression,
+        args.mode == "a",
+    )
 }
 
 /// `frame` with its datetime columns (and, when `with_index`, a datetime
@@ -112258,16 +112251,19 @@ fn write_text_target(
         return Ok(None);
     }
     let path = py_fspath(target)?;
+    write_file_bytes(&path, text.as_bytes(), append)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))?;
+    Ok(None)
+}
+
+fn write_file_bytes(path: &str, data: &[u8], append: bool) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .append(append)
         .truncate(!append)
-        .open(&path)
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))?;
-    std::io::Write::write_all(&mut file, text.as_bytes())
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))?;
-    Ok(None)
+        .open(path)?;
+    std::io::Write::write_all(&mut file, data)
 }
 
 /// [`write_text_target`] under pandas' `encoding=`: only a path (str /
@@ -112346,10 +112342,6 @@ fn write_json_py(
         method,
         &[
             ("default_handler", args.default_handler.is_none()),
-            (
-                "compression",
-                compression_is_plain(args.compression, path_or_buf)?,
-            ),
             ("storage_options", args.storage_options.is_none()),
         ],
     )?;
@@ -112408,7 +112400,7 @@ fn write_json_py(
     } else {
         text
     };
-    write_text_target(path_or_buf, text, args.mode == "a")
+    write_tabular_text(method, path_or_buf, text, args.compression, args.mode == "a")
 }
 
 /// The column a Series' `to_json(orient='table')` is under, pandas'
@@ -112847,7 +112839,7 @@ impl StrSizes {
     }
 }
 
-/// The path and compression method the writer `what` (to_csv, to_pickle)
+/// The path and compression method the writer `what` (to_csv, to_json, to_pickle)
 /// writes a target with: 'infer' by the path's extension, a method as
 /// given, None or no extension none; a compressed write to a file object
 /// stays refused.
@@ -112871,6 +112863,32 @@ fn compressed_write_target(
         Some(method) => Some(method.to_owned()),
     };
     Ok(method.map(|method| (path, method)))
+}
+
+/// Write CSV or JSON text with the same path-based codecs as their readers.
+fn write_tabular_text(
+    method: &str,
+    target: Option<&Bound<'_, PyAny>>,
+    text: String,
+    compression: Option<&str>,
+    append: bool,
+) -> PyResult<Option<String>> {
+    let Some(destination) = target.filter(|target| !target.is_none()) else {
+        return Ok(Some(text));
+    };
+    let Some((path, codec)) = compressed_write_target(method, compression, destination)? else {
+        return write_text_target(target, text, append);
+    };
+    // gzip, bzip2 and xz readers consume concatenated streams. Concatenating
+    // two zip archives would hide the first archive's records.
+    if append && codec == "zip" {
+        return Err(not_implemented(&format!(
+            "{method}(mode='a') to a zip archive"
+        )));
+    }
+    let data = compressed(destination.py(), text.as_bytes(), &codec, &path)?;
+    write_file_bytes(&path, &data, append).map_err(|e| io_error_to_py(fp_io::IoError::Io(e)))?;
+    Ok(None)
 }
 
 fn compression_is_plain(
