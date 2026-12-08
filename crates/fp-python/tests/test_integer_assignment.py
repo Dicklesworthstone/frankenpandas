@@ -32,3 +32,32 @@ def test_nullable_integer_assignment_preserves_width_and_mask(dtype):
     assert str(result.dtype) == str(expected.dtype)
     assert result.isna().tolist() == expected.isna().tolist()
     assert result.dropna().tolist() == expected.dropna().tolist()
+
+
+@pytest.mark.parametrize(
+    "dtype,value",
+    [
+        ("int8", 300),
+        ("int16", 100_000),
+        ("int32", -(2**40)),
+        ("uint8", 500),
+        ("uint8", -2),
+        ("uint16", -2),
+        ("uint32", -2),
+        ("uint64", -2),
+    ],
+)
+@pytest.mark.parametrize("container", ["series", "frame"])
+def test_out_of_range_scalar_widens_without_losing_values(dtype, value, container):
+    def assigned(module):
+        series = module.Series([1, 2, 3], dtype=dtype)
+        if container == "series":
+            series.iloc[1] = value
+            return series
+        frame = module.DataFrame({"x": series})
+        frame.loc[[0, 2], "x"] = value
+        return frame["x"]
+
+    result, expected = assigned(fp), assigned(pd)
+    assert str(result.dtype) == str(expected.dtype)
+    assert result.tolist() == expected.tolist()

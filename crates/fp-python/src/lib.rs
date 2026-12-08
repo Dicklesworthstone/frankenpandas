@@ -66905,10 +66905,7 @@ fn loc_assign(
     let mut out = df.clone();
     for name in columns {
         let column = match out.column(name) {
-            Some(column) => match list_float_column(column, value, &cells)? {
-                Some(floats) => write_cells(&floats, positions, cells.clone())?,
-                None => write_cells(column, positions, cells.clone())?,
-            },
+            Some(column) => write_assignment(column, positions, cells.clone(), value, true)?,
             None => write_cells(
                 &Column::new(
                     DType::Float64,
@@ -67044,6 +67041,11 @@ fn unwritten_write(column: &Column, value: &Scalar) -> PyResult<Column> {
     if column.is_empty() {
         return Ok(column.clone());
     }
+    if let Scalar::Int64(integer) = value
+        && let Some(widened) = widened_integer_column(column, *integer)?
+    {
+        return Ok(widened);
+    }
     let mut first = column.take(&[0]).map_err(column_error_to_py)?;
     // A take drops a narrow width's tag; the row keeps the column's.
     if let Some(width) = column.width()
@@ -67073,6 +67075,57 @@ fn scalar_write_value(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Opti
         return Ok(None);
     }
     py_to_scalar(py, value).map(Some)
+}
+
+/// A numpy integer column widened for an out-of-range scalar assignment.
+/// The result must hold the source dtype's full domain as well as the new
+/// integer. Negative writes to uint64 require float64 as numpy's common type.
+fn widened_integer_column(column: &Column, value: i64) -> PyResult<Option<Column>> {
+    let Some(width) = column.width().filter(|_| column.dtype() == DType::Int64) else {
+        return Ok(None);
+    };
+    if width.holds_int(value) {
+        return Ok(None);
+    }
+    if width == NumericWidth::UInt64 {
+        return column.astype(DType::Float64).map(Some).map_err(column_error_to_py);
+    }
+    let Some((min, max)) = width.int_bounds() else {
+        return Ok(None);
+    };
+    let low = min.min(value);
+    let high = max.max(value);
+    let wider = if width.is_unsigned() && low >= 0 {
+        NumericWidth::smallest_unsigned(low, high)
+    } else {
+        NumericWidth::smallest_signed(low, high)
+    };
+    match wider {
+        Some(wider) => column.cast_to_width(wider, false).map(Some).map_err(column_error_to_py),
+        None => Ok(Some(column.clone().with_width_dropped())),
+    }
+}
+
+/// Choose the assignment dtype while the Python operand is still available.
+/// An out-of-range scalar int widens according to its value; a vector write
+/// follows the ordinary array assignment rules.
+fn write_assignment(
+    column: &Column,
+    positions: &[usize],
+    cells: Vec<Scalar>,
+    value: &Bound<'_, PyAny>,
+    indexer: bool,
+) -> PyResult<Column> {
+    if value.is_exact_instance_of::<pyo3::types::PyInt>()
+        && let Some(Scalar::Int64(integer)) = cells.first()
+        && let Some(widened) = widened_integer_column(column, *integer)?
+    {
+        return write_cells(&widened, positions, cells);
+    }
+    if indexer && let Some(floats) = list_float_column(column, value, &cells)? {
+        return write_cells(&floats, positions, cells);
+    }
+    write_cells(column, positions, cells)
 }
 
 /// The column a list write lands in: a Python list holding a float written
@@ -67687,15 +67740,7 @@ fn series_write(
                     .map_err(frame_error_to_py);
             }
             let cells = assign_cells(py, series.index().labels(), &positions, value)?;
-            let floats = if indexer {
-                list_float_column(series.column(), value, &cells)?
-            } else {
-                None
-            };
-            let column = match floats {
-                Some(floats) => write_cells(&floats, &positions, cells)?,
-                None => write_cells(series.column(), &positions, cells)?,
-            };
+            let column = write_assignment(series.column(), &positions, cells, value, indexer)?;
             Series::new(series.name(), series.index().clone(), column).map_err(frame_error_to_py)
         }
         RowTarget::Append(label) => {
@@ -68400,7 +68445,13 @@ fn frame_mask_write(
             continue;
         }
         let column = out.column(name).ok_or_else(|| loc_key_error(name))?;
-        let written = write_cells(column, &positions, vec![cell.clone(); positions.len()])?;
+        let written = write_assignment(
+            column,
+            &positions,
+            vec![cell.clone(); positions.len()],
+            value,
+            false,
+        )?;
         out = out
             .with_column(name.clone(), written)
             .map_err(frame_error_to_py)?;
