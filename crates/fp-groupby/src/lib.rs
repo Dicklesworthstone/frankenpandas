@@ -69,7 +69,7 @@ use fp_columnar::{Column, ColumnError};
 use fp_frame::{FrameError, Series};
 use fp_index::{Index, IndexError, IndexLabel, align_union, validate_alignment_plan};
 use fp_runtime::{EvidenceLedger, RuntimePolicy};
-use fp_types::{DType, KahanSum, NullKind, PeriodFreq, Scalar, Timedelta, Timestamp, WelfordVar};
+use fp_types::{DType, KahanSum, NullKind, Period, Scalar, Timedelta, Timestamp, WelfordVar};
 // Group accumulation maps key on GroupKeyRef and read group ORDER from a
 // separate `ordering` Vec (first-seen order), never from map iteration. So the
 // hasher is observationally invisible: swapping SipHash -> FxHash changes only
@@ -616,14 +616,13 @@ fn emit_groupby_result<'a>(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GroupKeyRef<'a> {
-    Bool(bool),
     Int64(i64),
     FloatBits(u64),
     Utf8(&'a str),
     Null(NullKind),
     Timedelta64(i64),
     Datetime64(i64),
-    Period(i64),
+    Period(Period),
     Interval(fp_types::IntervalKey),
     Object(&'a fp_types::ObjectValue),
 }
@@ -636,11 +635,10 @@ impl std::hash::Hash for GroupKeyRef<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
         match self {
-            Self::Bool(value) => value.hash(state),
-            Self::Int64(value)
-            | Self::Timedelta64(value)
-            | Self::Datetime64(value)
-            | Self::Period(value) => value.hash(state),
+            Self::Int64(value) | Self::Timedelta64(value) | Self::Datetime64(value) => {
+                value.hash(state);
+            }
+            Self::Period(value) => value.hash(state),
             Self::FloatBits(bits) => fp_types::spread_float_bits(*bits).hash(state),
             Self::Utf8(text) => text.hash(state),
             Self::Null(kind) => kind.hash(state),
@@ -653,14 +651,19 @@ impl std::hash::Hash for GroupKeyRef<'_> {
 impl<'a> GroupKeyRef<'a> {
     fn from_scalar(key: &'a Scalar) -> Self {
         match key {
-            Scalar::Bool(v) => Self::Bool(*v),
+            Scalar::Bool(v) => Self::Int64(i64::from(*v)),
             Scalar::Int64(v) => Self::Int64(*v),
             Scalar::Float64(v) => {
                 if v.is_nan() {
                     Self::Null(NullKind::NaN)
+                } else if v.fract() == 0.0
+                    && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(v)
+                {
+                    // Object equality matches bools and exactly equal integers.
+                    // In particular 2^63 must not saturate to i64::MAX.
+                    Self::Int64(*v as i64)
                 } else {
-                    let normalized = if *v == 0.0 { 0.0 } else { *v };
-                    Self::FloatBits(normalized.to_bits())
+                    Self::FloatBits(v.to_bits())
                 }
             }
             Scalar::Utf8(v) => Self::Utf8(v.as_str()),
@@ -686,7 +689,7 @@ impl<'a> GroupKeyRef<'a> {
                 if v.ordinal == i64::MIN {
                     Self::Null(NullKind::NaT)
                 } else {
-                    Self::Period(v.ordinal)
+                    Self::Period(*v)
                 }
             }
             Scalar::Interval(iv) => Self::Interval(iv.key()),
@@ -2125,45 +2128,9 @@ fn try_groupby_median_numeric_vectors(
     Some((out_index, out_values))
 }
 
-#[derive(Hash, PartialEq, Eq)]
-enum NuniqueValueKey<'a> {
-    Bool(bool),
-    Int64(i64),
-    FloatBits(u64),
-    Utf8(&'a str),
-    Timedelta64(i64),
-    Datetime64(i64),
-    Period(i64, PeriodFreq),
-    Interval(fp_types::IntervalKey),
-    Object(&'a fp_types::ObjectValue),
-}
-
-fn nunique_value_key(value: &Scalar) -> Option<NuniqueValueKey<'_>> {
-    if value.is_missing() {
-        return None;
-    }
-    Some(match value {
-        Scalar::Bool(v) => NuniqueValueKey::Bool(*v),
-        Scalar::Int64(v) => NuniqueValueKey::Int64(*v),
-        // A float's bits spread (bijective, so equality is kept), as round
-        // floats otherwise share FxHash buckets (br-frankenpandas-bss5q.3).
-        Scalar::Float64(v) => {
-            let normalized = if *v == 0.0 { 0.0 } else { *v };
-            NuniqueValueKey::FloatBits(fp_types::spread_float_bits(normalized.to_bits()))
-        }
-        Scalar::Utf8(v) => NuniqueValueKey::Utf8(v.as_str()),
-        Scalar::Timedelta64(v) => NuniqueValueKey::Timedelta64(*v),
-        Scalar::Datetime64(v) => NuniqueValueKey::Datetime64(*v),
-        Scalar::Period(v) => NuniqueValueKey::Period(v.ordinal, v.freq),
-        Scalar::Interval(v) => NuniqueValueKey::Interval(v.key()),
-        Scalar::Object(object) => NuniqueValueKey::Object(object),
-        Scalar::Null(_) => return None,
-    })
-}
-
 struct NuniqueScalarAccumulator<'a> {
     source_idx: usize,
-    seen: FxHashSet<NuniqueValueKey<'a>>,
+    seen: FxHashSet<GroupKeyRef<'a>>,
 }
 
 /// Generic string/object-key path for `groupby.nunique()`.
@@ -2196,8 +2163,8 @@ fn try_groupby_nunique_borrowed_sets(
             }
         });
 
-        if let Some(value_key) = nunique_value_key(value) {
-            entry.seen.insert(value_key);
+        if !value.is_missing() {
+            entry.seen.insert(GroupKeyRef::from_scalar(value));
         }
     }
 
@@ -3976,6 +3943,49 @@ mod tests {
                 .expect("last");
             assert_eq!(l.values(), exp_last.as_slice(), "last vals {ctx}");
         }
+    }
+
+    #[test]
+    fn grouping_and_distinct_counts_use_the_same_object_equality() {
+        use fp_types::{Period, PeriodFreq};
+
+        let month = Period::new(0, PeriodFreq::Monthly);
+        let day = Period::new(0, PeriodFreq::Daily);
+        let objects = vec![
+            Scalar::Bool(true),
+            Scalar::Float64(1.0),
+            Scalar::Int64(1),
+            Scalar::Int64(i64::MAX),
+            Scalar::Float64(9_223_372_036_854_775_808.0),
+            Scalar::Period(month),
+            Scalar::Period(day),
+            Scalar::Period(day),
+        ];
+        let index = Index::from_range(0, 8, 1);
+        let mixed = Series::new("mixed", index.clone(), Column::from_object_values(objects))
+            .expect("object series");
+        let ones = Series::new("one", index, Column::from_i64_values(vec![1; 8])).unwrap();
+        let options = GroupByOptions {
+            sort: false,
+            ..GroupByOptions::default()
+        };
+        let policy = RuntimePolicy::strict();
+        let mut ledger = EvidenceLedger::new();
+        let sizes = groupby_size(&mixed, &ones, options, &policy, &mut ledger).unwrap();
+        assert_eq!(
+            sizes.index().labels(),
+            &[
+                IndexLabel::Bool(true),
+                IndexLabel::Int64(i64::MAX),
+                IndexLabel::Float64(fp_index::OrderedF64(9_223_372_036_854_775_808.0)),
+                IndexLabel::Period(month),
+                IndexLabel::Period(day),
+            ]
+        );
+        assert_eq!(sizes.values(), &[3, 1, 1, 1, 2].map(Scalar::Int64));
+
+        let counts = groupby_nunique(&ones, &mixed, options, &policy, &mut ledger).unwrap();
+        assert_eq!(counts.values(), &[Scalar::Int64(5)]);
     }
 
     #[test]
