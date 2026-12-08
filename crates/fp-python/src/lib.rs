@@ -81767,6 +81767,12 @@ impl RepeatedColumns {
     }
 }
 
+/// GroupBy methods that already return one answer per input row.
+const GROUPBY_TRANSFORM_KERNELS: [&str; 13] = [
+    "bfill", "cumcount", "cummax", "cummin", "cumprod", "cumsum", "diff", "ffill", "fillna",
+    "ngroup", "pct_change", "rank", "shift",
+];
+
 /// Python wrapper for FrankenPandas GroupBy.
 #[derive(Clone)]
 #[pyclass(name = "DataFrameGroupBy", from_py_object)]
@@ -84847,30 +84853,17 @@ impl PyGroupBy {
     ) -> PyResult<Py<PyAny>> {
         let gb = self.grouped().map_err(frame_error_to_py)?;
         if let Ok(func_str) = func.extract::<String>() {
-            // A named transform takes no arguments here; transform('shift',
-            // periods=2) used to shift by one (fvsao.5).
+            if GROUPBY_TRANSFORM_KERNELS.contains(&func_str.as_str()) {
+                let this = Py::new(py, self.clone())?;
+                return Ok(this
+                    .bind(py)
+                    .call_method(func_str.as_str(), args, kwargs)?
+                    .unbind());
+            }
             if !args.is_empty() || kwargs.is_some_and(|k| !k.is_empty()) {
                 return Err(not_implemented(&format!(
                     "DataFrameGroupBy.transform('{func_str}') with arguments"
                 )));
-            }
-            // pandas' transformation kernels by name are those methods
-            // (fp-frame's transform broadcasts the reductions alone; sdyhq).
-            let kernel = match func_str.as_str() {
-                "cumsum" => Some(self.cumsum(py, Passed(None), false)?),
-                "cumprod" => Some(self.cumprod(py, Passed(None), false)?),
-                "cummin" => Some(self.cummin(py, Passed(None), false)?),
-                "cummax" => Some(self.cummax(py, Passed(None), false)?),
-                "ffill" => Some(self.ffill(None)?),
-                "bfill" => Some(self.bfill(None)?),
-                "diff" => Some(self.diff(py, 1, Passed(None))?),
-                "pct_change" => {
-                    Some(self.pct_change(py, 1, Passed(None), Passed(None), None, Passed(None))?)
-                }
-                _ => None,
-            };
-            if let Some(kernel) = kernel {
-                return Ok(Py::new(py, kernel)?.into_any());
             }
             if matches!(func_str.as_str(), "kurt" | "kurtosis") {
                 return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
@@ -87611,31 +87604,59 @@ impl PySeriesGroupBy {
             // pandas' transformation kernels are this groupby's own method of
             // that name, with the arguments given (transform('rank') was
             // refused; transform('shift', periods=2) now shifts by two).
-            const TRANSFORMATION_KERNELS: [&str; 13] = [
-                "bfill",
-                "cumcount",
-                "cummax",
-                "cummin",
-                "cumprod",
-                "cumsum",
-                "diff",
-                "ffill",
-                "fillna",
-                "ngroup",
-                "pct_change",
-                "rank",
-                "shift",
-            ];
-            if TRANSFORMATION_KERNELS.contains(&func_str.as_str()) {
+            if GROUPBY_TRANSFORM_KERNELS.contains(&func_str.as_str()) {
                 let this = Py::new(py, self.clone())?;
                 return Ok(this
                     .bind(py)
                     .call_method(func_str.as_str(), args, kwargs)?
                     .unbind());
             }
-            // A named reduction takes no arguments here; transform('sum',
-            // min_count=1) is refused rather than ignored (fvsao.5).
-            if !args.is_empty() || kwargs.is_some_and(|k| !k.is_empty()) {
+            let has_arguments = !args.is_empty() || kwargs.is_some_and(|k| !k.is_empty());
+            if has_arguments
+                && matches!(
+                    func_str.as_str(),
+                    "all" | "any" | "first" | "last" | "max" | "mean" | "median" | "min"
+                        | "nunique" | "prod" | "sem" | "skew" | "std" | "sum" | "var"
+                )
+            {
+                // Compound keys already group by integer codes. Keep the codes
+                // through the reduction so they identify the original rows.
+                let observed = Self {
+                    as_index: true,
+                    groups: None,
+                    unused: Vec::new(),
+                    category_product: None,
+                    all_categories: false,
+                    ..self.clone()
+                };
+                let reduced = Py::new(py, observed)?
+                    .bind(py)
+                    .call_method(func_str.as_str(), args, kwargs)?;
+                let reduced = reduced.extract::<PyRef<'_, PySeries>>()?;
+                let mut groups = gb.groups();
+                let mut positions = vec![None; self.series.len()];
+                for (i, key) in reduced.inner.index().labels().iter().enumerate() {
+                    if let Some(rows) = groups.remove(key) {
+                        for row in rows {
+                            positions[row] = Some(i);
+                        }
+                    }
+                }
+                if !groups.is_empty() {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "missing group in transform result",
+                    ));
+                }
+                let column = fp_frame::reindex_column_with_invented_gaps(
+                    reduced.inner.column(),
+                    &positions,
+                )
+                .map_err(frame_error_to_py)?;
+                let inner = Series::new(self.series.name(), self.series.index().clone(), column)
+                    .map_err(frame_error_to_py)?;
+                return PySeries { inner }.into_py_any(py);
+            }
+            if has_arguments {
                 return Err(not_implemented(&format!(
                     "SeriesGroupBy.transform('{func_str}') with arguments"
                 )));

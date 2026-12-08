@@ -2966,7 +2966,8 @@ def test_numpy_keywords_follow_pandas_rule() -> None:
         # ValueError 'Invalid frequency: None'
         # (test_everyday74_discarded_parameters_like_pandas_cnpw1).
         lambda: _hs(fpd).view("int64"),
-        lambda: _hg(fpd).groupby("k").transform("shift", periods=2),
+        # Named groupby transform forwards its arguments. Covered by
+        # test_groupby_transform_kernel in test_groupby_transform.py.
     ],
 )
 def test_unimplemented_parameters_raise_instead_of_vanishing(call: Any) -> None:
