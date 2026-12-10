@@ -2180,12 +2180,19 @@ fn scalar_compare(left: &Scalar, right: &Scalar, op: ComparisonOp) -> Result<boo
         return match op {
             ComparisonOp::Eq => Ok(a == b),
             ComparisonOp::Ne => Ok(a != b),
-            _ => a.python_cmp(b).map(|ordering| op_holds(ordering, op)).ok_or_else(|| {
-                ColumnError::Type(TypeError::NonNumericValue {
-                    value: format!("cannot compare {} with {}", a.subtype_name(), b.subtype_name()),
-                    dtype: DType::Interval,
-                })
-            }),
+            _ => a
+                .python_cmp(b)
+                .map(|ordering| op_holds(ordering, op))
+                .ok_or_else(|| {
+                    ColumnError::Type(TypeError::NonNumericValue {
+                        value: format!(
+                            "cannot compare {} with {}",
+                            a.subtype_name(),
+                            b.subtype_name()
+                        ),
+                        dtype: DType::Interval,
+                    })
+                }),
         };
     }
     if matches!(left, Scalar::Interval(_)) || matches!(right, Scalar::Interval(_)) {
@@ -17022,10 +17029,7 @@ impl Column {
             }
             out.push(running);
         }
-        Some(
-            Self::from_nullable_f64_values_with_validity(out, out_validity)
-                .keeping_dtype_of(self),
-        )
+        Some(Self::from_nullable_f64_values_with_validity(out, out_validity).keeping_dtype_of(self))
     }
 
     /// Select from a masked float column without re-inferring missingness
@@ -17844,9 +17848,7 @@ impl Column {
     /// must read the mask separately: a numeric scalar NaN is a value, not
     /// a request to mask every row of a nullable boolean column.
     fn plain_or_masked_bool_slice(&self) -> Option<(&[bool], &ValidityMask)> {
-        if !matches!(self.dtype, DType::Bool | DType::BoolNullable)
-            || self.categorical.is_some()
-        {
+        if !matches!(self.dtype, DType::Bool | DType::BoolNullable) || self.categorical.is_some() {
             return None;
         }
         let data: &[bool] = match &self.values {
@@ -22990,7 +22992,9 @@ impl Column {
         } else if self.dtype == DType::BoolNullable && matches!(scalar, Scalar::Float64(_)) {
             let (data, _) = self.plain_or_masked_bool_slice()?;
             std::borrow::Cow::Owned(
-                data.iter().map(|&value| f64::from(u8::from(value))).collect(),
+                data.iter()
+                    .map(|&value| f64::from(u8::from(value)))
+                    .collect(),
             )
         } else {
             return None;
@@ -25666,8 +25670,10 @@ impl Column {
                 ComparisonOp::Ge => values.map(|flag| flag >= value).collect(),
                 ComparisonOp::Le => values.map(|flag| flag <= value).collect(),
             };
-            return Ok(Self::from_bool_values_with_validity(compared, validity.clone())
-                .with_dtype(DType::BoolNullable));
+            return Ok(
+                Self::from_bool_values_with_validity(compared, validity.clone())
+                    .with_dtype(DType::BoolNullable),
+            );
         }
         // A NaN-exact float column's missing rows are its NaN rows, and an
         // IEEE comparison of a NaN is pandas' answer for a missing row -
@@ -30303,6 +30309,31 @@ impl Column {
         counts
     }
 
+    /// An extension float's argmin/argmax uses the mask alone to discard
+    /// rows. numpy selects the first present NaN for either operation;
+    /// unlike an ordinary float column, that NaN is not a missing value.
+    fn masked_float_arg_extreme(&self, want_max: bool) -> Option<usize> {
+        let typed = self.as_masked_f64_slice();
+        let mut best: Option<(usize, f64)> = None;
+        for row in 0..self.len() {
+            if !self.validity.get(row) {
+                continue;
+            }
+            let value = if let Some((data, _)) = typed {
+                data[row]
+            } else {
+                self.values[row].to_f64().ok()?
+            };
+            if value.is_nan() {
+                return Some(row);
+            }
+            if best.is_none_or(|(_, held)| if want_max { value > held } else { value < held }) {
+                best = Some((row, value));
+            }
+        }
+        best.map(|(row, _)| row)
+    }
+
     /// Position of the smallest non-missing value, or None when every
     /// value is missing.
     ///
@@ -30310,6 +30341,9 @@ impl Column {
     /// first position seen.
     #[must_use]
     pub fn argmin(&self) -> Option<usize> {
+        if self.dtype == DType::Float64Nullable {
+            return self.masked_float_arg_extreme(false);
+        }
         // Typed Timedelta64 fast path: `nanargmin` compares Timedelta by EXACT i64
         // ns (its dedicated `is_timedelta_input` arm), so scan the raw `&[i64]`
         // instead of materializing a `Vec<Scalar::Timedelta64>`. Gate all-valid +
@@ -30367,6 +30401,9 @@ impl Column {
     /// Matches `pd.Series.argmax()`.
     #[must_use]
     pub fn argmax(&self) -> Option<usize> {
+        if self.dtype == DType::Float64Nullable {
+            return self.masked_float_arg_extreme(true);
+        }
         // Typed Timedelta64 fast path (symmetric to `argmin`): scan the raw `&[i64]`
         // ns and track the max via strict `>` (keeps the FIRST position on a tie
         // exactly as `nanargmax`) instead of materializing `Vec<Scalar::Timedelta64>`.
@@ -34421,7 +34458,11 @@ impl Column {
         }
         if self.dtype.is_bool() {
             let nullable = self.dtype == DType::BoolNullable;
-            let missing = if nullable { NullKind::Null } else { NullKind::NaN };
+            let missing = if nullable {
+                NullKind::Null
+            } else {
+                NullKind::NaN
+            };
             let mut out = vec![Scalar::Null(missing); len];
             let values = self.values();
             for ((slot, left), right) in out[current..]
@@ -35213,9 +35254,7 @@ impl Column {
                         Some(LocalKey::Period(p.ordinal))
                     }
                 }
-                Scalar::Interval(interval) => {
-                    Some(LocalKey::Interval(interval_key(interval)))
-                }
+                Scalar::Interval(interval) => Some(LocalKey::Interval(interval_key(interval))),
                 Scalar::Object(object) => Some(LocalKey::Object(object.repr())),
             }
         }
@@ -40059,10 +40098,7 @@ impl Column {
         if let Some(mut tally) = self.masked_float_tally(dropna) {
             // pandas tallies the present values first, then appends NA. The
             // stable count sort keeps that order for ties in either direction.
-            if let Some(missing) = tally
-                .iter()
-                .position(|&(row, _)| !self.validity.get(row))
-            {
+            if let Some(missing) = tally.iter().position(|&(row, _)| !self.validity.get(row)) {
                 let missing = tally.remove(missing);
                 tally.push(missing);
             }
@@ -40077,7 +40113,10 @@ impl Column {
             let counts = if normalize {
                 let total = tally.iter().map(|&(_, count)| count).sum::<usize>() as f64;
                 Self::from_f64_values(
-                    tally.iter().map(|&(_, count)| count as f64 / total).collect(),
+                    tally
+                        .iter()
+                        .map(|&(_, count)| count as f64 / total)
+                        .collect(),
                 )
             } else {
                 Self::from_i64_values(
@@ -45648,7 +45687,10 @@ mod tests {
     fn category_codes_column_reads_as_its_categories_fvsao54() {
         let first = Interval::new(0.0, 1.0, IntervalClosed::Right);
         let second = Interval::new(1.0, 2.0, IntervalClosed::Right);
-        let categories = vec![Scalar::Interval(first.clone()), Scalar::Interval(second.clone())];
+        let categories = vec![
+            Scalar::Interval(first.clone()),
+            Scalar::Interval(second.clone()),
+        ];
         // Code 7 is past the categories: missing, as -1 is.
         let column =
             Column::from_category_codes(DType::Interval, vec![1, -1, 0, 7, 1], categories.clone());
@@ -57949,7 +57991,9 @@ mod tests {
 
         #[test]
         fn integer_diff_uses_the_input_width_before_float_conversion() {
-            use fp_types::NumericWidth::{Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64};
+            use fp_types::NumericWidth::{
+                Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64,
+            };
 
             for (width, a, b, expected, output_width) in [
                 (Int8, -128, 127, 255.0, Some(Float32)),
@@ -57972,7 +58016,14 @@ mod tests {
             }
             let exact = Column::from_i64_values(vec![1_i64 << 53, (1_i64 << 53) + 1]);
             assert_eq!(exact.diff(1).unwrap().values()[1], Scalar::Float64(1.0));
-            assert!(exact.diff(i64::MIN).unwrap().values().iter().all(Scalar::is_missing));
+            assert!(
+                exact
+                    .diff(i64::MIN)
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .all(Scalar::is_missing)
+            );
         }
 
         #[test]
@@ -79443,6 +79494,84 @@ mod nullable_float_present_nan_6f379 {
     }
 
     #[test]
+    fn nullable_float_extrema_select_first_present_nan_without_boxing() {
+        for width in [None, Some(NumericWidth::Float32)] {
+            // NaNs in invalid slots must not win. The first PRESENT NaN
+            // wins both extrema, even with finite values on either side.
+            let source = Column::from_nullable_f64_values_with_validity(
+                vec![f64::NAN, 2.0, f64::NAN, -1.0, f64::NAN, 7.0],
+                ValidityMask::from_words(vec![0b101110], 6),
+            );
+            let source = match width {
+                Some(width) => source.with_width_unchecked(width),
+                None => source,
+            };
+            assert_eq!(source.argmin(), Some(2));
+            assert_eq!(source.argmax(), Some(2));
+            assert_eq!(source.idxmin(), Some(2));
+            assert_eq!(source.idxmax(), Some(2));
+            assert!(!source.scalar_cache_is_materialized());
+            assert_eq!(source.width(), width);
+
+            // A gathered result keeps the authoritative validity bits.
+            let selected = source.take_positions(&[4, 5, 2, 1]);
+            assert_eq!(selected.argmin(), Some(2));
+            assert_eq!(selected.argmax(), Some(2));
+            assert!(!selected.scalar_cache_is_materialized());
+        }
+
+        // Plain float64 treats every NaN as missing, unlike Float64.
+        let plain = Column::from_f64_values(vec![f64::NAN, 2.0, f64::NAN, -1.0, f64::NAN, 7.0]);
+        assert_eq!(plain.argmin(), Some(3));
+        assert_eq!(plain.argmax(), Some(5));
+    }
+
+    #[test]
+    fn nullable_float_extrema_keep_first_ties_and_ignore_invalid_payloads() {
+        let source = Column::from_nullable_f64_values_with_validity(
+            vec![
+                f64::NAN,
+                -0.0,
+                0.0,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+            ],
+            ValidityMask::from_words(vec![0b1111110], 7),
+        );
+        assert_eq!(source.argmin(), Some(3));
+        assert_eq!(source.argmax(), Some(5));
+        let zeros = source.take_positions(&[0, 1, 2, 1]);
+        assert_eq!(zeros.argmin(), Some(1));
+        assert_eq!(zeros.argmax(), Some(1));
+
+        for len in [0, 4] {
+            let empty = Column::from_nullable_f64_values_with_validity(
+                vec![f64::NAN; len],
+                ValidityMask::all_invalid(len),
+            );
+            assert_eq!(empty.argmin(), None);
+            assert_eq!(empty.argmax(), None);
+            assert!(!empty.scalar_cache_is_materialized());
+        }
+    }
+
+    #[test]
+    fn nullable_float_extrema_follow_validity_across_word_boundaries() {
+        let mut values = vec![2.0; 130];
+        values[1] = f64::NAN;
+        values[64] = f64::NAN;
+        values[129] = f64::NAN;
+        let mut validity = ValidityMask::all_valid(values.len());
+        validity.set(1, false);
+        let source = Column::from_nullable_f64_values_with_validity(values, validity);
+        assert_eq!(source.argmin(), Some(64));
+        assert_eq!(source.argmax(), Some(64));
+        assert!(!source.scalar_cache_is_materialized());
+    }
+
+    #[test]
     fn nullable_distinct_retains_present_nan_and_na_as_separate_values() {
         let source = distinct_input();
         for width in [None, Some(NumericWidth::Float32)] {
@@ -79495,7 +79624,8 @@ mod nullable_float_present_nan_6f379 {
                         assert!(!source.scalar_cache_is_materialized());
                         assert!(!values.scalar_cache_is_materialized());
                         let (actual_data, actual_mask) = values.as_masked_f64_slice().unwrap();
-                        let (expected_data, expected_mask) = expected.as_masked_f64_slice().unwrap();
+                        let (expected_data, expected_mask) =
+                            expected.as_masked_f64_slice().unwrap();
                         assert_eq!(actual_data.len(), expected_rows.len());
                         for (position, &source_row) in expected_rows.iter().enumerate() {
                             assert_eq!(actual_mask.get(position), expected_mask.get(position));
@@ -79630,13 +79760,14 @@ mod nullable_float_present_nan_6f379 {
             assert_validity(&poisoned, &[true, false, false, false]);
         }
         for (op, values) in [
-            (CumulativeOp::Sum, vec![f64::INFINITY, f64::NEG_INFINITY, 1.0]),
+            (
+                CumulativeOp::Sum,
+                vec![f64::INFINITY, f64::NEG_INFINITY, 1.0],
+            ),
             (CumulativeOp::Product, vec![f64::INFINITY, 0.0, 2.0]),
         ] {
-            let source = Column::from_nullable_f64_values_with_validity(
-                values,
-                ValidityMask::all_valid(3),
-            );
+            let source =
+                Column::from_nullable_f64_values_with_validity(values, ValidityMask::all_valid(3));
             let result = source.masked_float_cumulative(op, true).unwrap();
             assert_validity(&result, &[true; 3]);
             assert_nan(&result.values()[1]);
@@ -80361,7 +80492,11 @@ mod nullable_float_present_nan_6f379 {
     fn nullable_boolean_numeric_scalars_keep_mask_and_power_identities() {
         let source = Column::new(
             DType::BoolNullable,
-            vec![Scalar::Bool(true), Scalar::Null(NullKind::Null), Scalar::Bool(false)],
+            vec![
+                Scalar::Bool(true),
+                Scalar::Null(NullKind::Null),
+                Scalar::Bool(false),
+            ],
         )
         .unwrap();
         let operations = [
@@ -80382,8 +80517,8 @@ mod nullable_float_present_nan_6f379 {
                 assert_validity(&out, &[true, false, true]);
                 assert_eq!(out.count(), 2);
                 for row in [0, 2] {
-                    let identity = matches!(op, ArithmeticOp::Pow)
-                        && row == if scalar_left { 2 } else { 0 };
+                    let identity =
+                        matches!(op, ArithmeticOp::Pow) && row == if scalar_left { 2 } else { 0 };
                     if identity {
                         assert_eq!(out.values()[row], Scalar::Float64(1.0));
                     } else {
@@ -80406,11 +80541,8 @@ mod nullable_float_present_nan_6f379 {
         assert_validity(&zeroth, &[true, true, true]);
 
         for len in [0, 2] {
-            let missing = Column::new(
-                DType::BoolNullable,
-                vec![Scalar::Null(NullKind::Null); len],
-            )
-            .unwrap();
+            let missing =
+                Column::new(DType::BoolNullable, vec![Scalar::Null(NullKind::Null); len]).unwrap();
             let out = missing
                 .binary_scalar(&Scalar::Float64(f64::NAN), ArithmeticOp::Add, false)
                 .unwrap();
@@ -80424,7 +80556,11 @@ mod nullable_float_present_nan_6f379 {
     fn nullable_boolean_compares_nan_without_masking_present_rows() {
         let source = Column::new(
             DType::BoolNullable,
-            vec![Scalar::Bool(true), Scalar::Null(NullKind::Null), Scalar::Bool(false)],
+            vec![
+                Scalar::Bool(true),
+                Scalar::Null(NullKind::Null),
+                Scalar::Bool(false),
+            ],
         )
         .unwrap();
         for op in [
@@ -80435,12 +80571,16 @@ mod nullable_float_present_nan_6f379 {
             ComparisonOp::Gt,
             ComparisonOp::Ge,
         ] {
-            let compared = source.compare_scalar(&Scalar::Float64(f64::NAN), op).unwrap();
+            let compared = source
+                .compare_scalar(&Scalar::Float64(f64::NAN), op)
+                .unwrap();
             assert_eq!(compared.dtype(), DType::BoolNullable);
             assert_validity(&compared, &[true, false, true]);
             assert_eq!(compared.values()[0], Scalar::Bool(op == ComparisonOp::Ne));
             assert_eq!(compared.values()[2], Scalar::Bool(op == ComparisonOp::Ne));
-            let missing = source.compare_scalar(&Scalar::Null(NullKind::Null), op).unwrap();
+            let missing = source
+                .compare_scalar(&Scalar::Null(NullKind::Null), op)
+                .unwrap();
             assert_validity(&missing, &[false, false, false]);
         }
     }

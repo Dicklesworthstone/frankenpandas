@@ -21551,7 +21551,10 @@ mod tests {
         let frame = DataFrame::from_dict(
             &["001", "n", "flag"],
             vec![
-                ("001", vec![Scalar::Utf8("007".into()), Scalar::Utf8("1e2".into())]),
+                (
+                    "001",
+                    vec![Scalar::Utf8("007".into()), Scalar::Utf8("1e2".into())],
+                ),
                 ("n", vec![Scalar::Float64(1.5), Scalar::Null(NullKind::NaN)]),
                 ("flag", vec![Scalar::Bool(true), Scalar::Bool(false)]),
             ],

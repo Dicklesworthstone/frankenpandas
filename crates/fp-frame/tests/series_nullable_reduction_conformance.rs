@@ -7,8 +7,8 @@
 //! fold. Also guards the all-valid path (unchanged).
 
 use fp_columnar::Column;
-use fp_frame::Series;
-use fp_index::Index;
+use fp_frame::{FrameError, Series};
+use fp_index::{Index, IndexLabel};
 use fp_types::{NullKind, Scalar};
 
 fn series(vals: Vec<Scalar>) -> Series {
@@ -95,12 +95,7 @@ fn nullable_float_hasnans_uses_mask_instead_of_present_nan() {
             .cast_to_width(fp_types::NumericWidth::Float32, true)
             .unwrap(),
     ] {
-        let s = Series::new(
-            "v",
-            Index::new_known_unique_int64_unit_range(0, 2),
-            column,
-        )
-        .unwrap();
+        let s = Series::new("v", Index::new_known_unique_int64_unit_range(0, 2), column).unwrap();
         assert!(!s.hasnans());
         assert!(matches!(s.values()[0], Scalar::Float64(value) if value.is_nan()));
     }
@@ -126,4 +121,85 @@ fn nullable_float_hasnans_uses_mask_instead_of_present_nan() {
     .unwrap();
     assert!(!empty.hasnans());
     assert!(series(vec![f(f64::NAN)]).hasnans());
+}
+
+#[test]
+fn nullable_float_extrema_preserve_nan_positions_labels_and_skipna() {
+    for width in [None, Some(fp_types::NumericWidth::Float32)] {
+        for missing in [false, true] {
+            let mut validity = fp_columnar::ValidityMask::all_valid(5);
+            validity.set(0, !missing);
+            let column = Column::from_nullable_f64_values_with_validity(
+                vec![2.0, f64::NAN, -1.0, 7.0, f64::NAN],
+                validity,
+            );
+            let column = match width {
+                Some(width) => column.cast_to_width(width, true).unwrap(),
+                None => column,
+            };
+            let labels = Index::from_utf8(
+                ["first", "nan", "low", "high", "nan-again"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            );
+            let source = Series::new("values", labels, column).unwrap();
+            let label = IndexLabel::Utf8("nan".to_owned());
+            assert_eq!(source.argmin().unwrap(), 1);
+            assert_eq!(source.argmax().unwrap(), 1);
+            assert_eq!(source.idxmin().unwrap(), label);
+            assert_eq!(source.idxmax().unwrap(), label);
+            assert_eq!(source.idxmin_ext(true).unwrap(), Some(label.clone()));
+            assert_eq!(source.idxmax_ext(true).unwrap(), Some(label.clone()));
+            assert_eq!(
+                source.argmin_skipna(false).unwrap(),
+                if missing { -1 } else { 1 }
+            );
+            assert_eq!(
+                source.argmax_skipna(false).unwrap(),
+                if missing { -1 } else { 1 }
+            );
+            let expected_label = (!missing).then_some(label);
+            assert_eq!(source.idxmin_ext(false).unwrap(), expected_label);
+            assert_eq!(source.idxmax_ext(false).unwrap(), expected_label);
+            assert!(!source.column().scalar_cache_is_materialized());
+        }
+    }
+}
+
+#[test]
+fn nullable_float_extrema_empty_and_all_masked_match_pandas_errors() {
+    for len in [0, 3] {
+        let column = Column::from_nullable_f64_values_with_validity(
+            vec![f64::NAN; len],
+            fp_columnar::ValidityMask::all_invalid(len),
+        );
+        let source =
+            Series::new("values", Index::from_i64((0..len as i64).collect()), column).unwrap();
+        for (error, operation) in [
+            (source.argmin().unwrap_err(), "argmin"),
+            (source.argmax().unwrap_err(), "argmax"),
+            (source.idxmin().unwrap_err(), "argmin"),
+            (source.idxmax().unwrap_err(), "argmax"),
+            (source.idxmin_ext(true).unwrap_err(), "argmin"),
+            (source.idxmax_ext(true).unwrap_err(), "argmax"),
+        ] {
+            assert!(matches!(
+                error,
+                FrameError::CompatibilityRejected(message)
+                    if message == format!("attempt to get {operation} of an empty sequence")
+            ));
+        }
+        if len > 0 {
+            assert_eq!(source.argmin_skipna(false).unwrap(), -1);
+            assert_eq!(source.argmax_skipna(false).unwrap(), -1);
+            assert_eq!(source.idxmin_ext(false).unwrap(), None);
+            assert_eq!(source.idxmax_ext(false).unwrap(), None);
+        } else {
+            assert!(source.argmin_skipna(false).is_err());
+            assert!(source.argmax_skipna(false).is_err());
+            assert!(source.idxmin_ext(false).is_err());
+            assert!(source.idxmax_ext(false).is_err());
+        }
+    }
 }

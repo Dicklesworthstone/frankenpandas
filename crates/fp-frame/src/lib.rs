@@ -30288,11 +30288,33 @@ impl Series {
         })
     }
 
+    /// Masked floating extrema preserve present NaNs and reject an empty
+    /// set of unmasked rows, as pandas' FloatingArray does. Plain numpy
+    /// floats keep their separate NaN-skipping and all-missing behavior.
+    fn masked_float_extreme_position(&self, want_max: bool) -> Option<Result<usize, FrameError>> {
+        if self.column.dtype() != DType::Float64Nullable {
+            return None;
+        }
+        let (operation, position) = if want_max {
+            ("argmax", self.column.argmax())
+        } else {
+            ("argmin", self.column.argmin())
+        };
+        Some(position.ok_or_else(|| {
+            FrameError::CompatibilityRejected(format!(
+                "attempt to get {operation} of an empty sequence"
+            ))
+        }))
+    }
+
     /// Return the label of the minimum value.
     ///
     /// Matches `series.idxmin()`. Skips missing values. Returns an error
     /// if the series is empty or all-null.
     pub fn idxmin(&self) -> Result<IndexLabel, FrameError> {
+        if let Some(position) = self.masked_float_extreme_position(false) {
+            return position.map(|row| self.index_label_at(row));
+        }
         if let Some(found) = self.categorical_arg_extreme(false) {
             return found;
         }
@@ -30442,6 +30464,9 @@ impl Series {
     ///
     /// Matches `series.idxmax()`. Skips missing values.
     pub fn idxmax(&self) -> Result<IndexLabel, FrameError> {
+        if let Some(position) = self.masked_float_extreme_position(true) {
+            return position.map(|row| self.index_label_at(row));
+        }
         if let Some(found) = self.categorical_arg_extreme(true) {
             return found;
         }
@@ -31206,6 +31231,12 @@ impl Series {
     /// Matches `pd.Series.argmin(skipna=...)`. Current pandas returns `-1` for
     /// all-NA inputs and for `skipna=false` inputs containing any NA.
     pub fn argmin_skipna(&self, skipna: bool) -> Result<i64, FrameError> {
+        if self.column.dtype() == DType::Float64Nullable && !skipna && self.hasnans() {
+            return Ok(-1);
+        }
+        if let Some(position) = self.masked_float_extreme_position(false) {
+            return position.map(|row| row as i64);
+        }
         if self.is_empty() {
             return Err(FrameError::CompatibilityRejected(
                 "argmin of empty series".to_owned(),
@@ -31255,6 +31286,12 @@ impl Series {
     /// Matches `pd.Series.argmax(skipna=...)`. Current pandas returns `-1` for
     /// all-NA inputs and for `skipna=false` inputs containing any NA.
     pub fn argmax_skipna(&self, skipna: bool) -> Result<i64, FrameError> {
+        if self.column.dtype() == DType::Float64Nullable && !skipna && self.hasnans() {
+            return Ok(-1);
+        }
+        if let Some(position) = self.masked_float_extreme_position(true) {
+            return position.map(|row| row as i64);
+        }
         if self.is_empty() {
             return Err(FrameError::CompatibilityRejected(
                 "argmax of empty series".to_owned(),

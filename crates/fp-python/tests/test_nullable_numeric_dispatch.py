@@ -8,6 +8,7 @@ Regression coverage for br-frankenpandas-k1hwi and br-frankenpandas-hi8dj.
 from __future__ import annotations
 
 import operator
+import warnings
 
 import numpy as np
 import pytest
@@ -175,3 +176,70 @@ def test_plain_float_nan_keeps_numpy_missing_semantics(operation):
             return ARITHMETIC[operation](source, np.nan)
 
     _assert_same(run(fpd), run(pd))
+
+
+@pytest.mark.parametrize("dtype", ["Float32", "Float64", "float32", "float64"])
+@pytest.mark.parametrize("operation", ["argmin", "argmax", "idxmin", "idxmax"])
+@pytest.mark.parametrize("skipna", [True, False])
+@pytest.mark.parametrize(
+    "values",
+    [
+        [4.0, -4.0, 0.0, -9.0, 49.0],
+        [None, 4.0, -4.0, 0.0, -9.0, 49.0],
+        [None, 9.0, 4.0, 4.0, 9.0],
+        [-1.0],
+        [None, None],
+        [],
+    ],
+    ids=["present_nan", "na_and_present_nan", "first_tie", "only_nan", "all_na", "empty"],
+)
+def test_float_extrema_respect_extension_masks(dtype, operation, skipna, values):
+    def run(module):
+        index = [f"r{row}" for row in range(len(values))]
+        source = module.Series(values, dtype=dtype, index=index, name="values")
+        with np.errstate(all="ignore"):
+            # sqrt(-1) is a PRESENT NaN in an extension array; constructor
+            # NaNs are masked, so constructing NaNs would miss this bug.
+            source = np.sqrt(source)
+        return getattr(source, operation)(skipna=skipna)
+
+    with warnings.catch_warnings(record=True) as expected_warnings:
+        warnings.simplefilter("always", FutureWarning)
+        try:
+            expected = run(pd)
+        except ValueError:
+            with pytest.raises(ValueError):
+                run(fpd)
+            return
+
+    with warnings.catch_warnings(record=True) as actual_warnings:
+        warnings.simplefilter("always", FutureWarning)
+        actual = run(fpd)
+    assert [item.category for item in actual_warnings] == [
+        item.category for item in expected_warnings
+    ]
+    if isinstance(expected, float) and np.isnan(expected):
+        assert isinstance(actual, float) and np.isnan(actual)
+    else:
+        assert actual == expected
+        if operation.startswith("arg"):
+            assert type(actual) is type(expected)
+
+
+@pytest.mark.parametrize("dtype", ["Float32", "Float64"])
+def test_nullable_float_extrema_keep_positions_after_gather_and_long_masks(dtype):
+    def run(module):
+        values = [4.0] * 130
+        values[1] = None
+        values[64] = -4.0
+        values[129] = -9.0
+        source = module.Series(values, dtype=dtype, index=[f"r{row}" for row in range(130)])
+        with np.errstate(all="ignore"):
+            source = np.sqrt(source)
+        selected = source.iloc[[1, 129, 0, 64]]
+        return [
+            (series.argmin(), series.argmax(), series.idxmin(), series.idxmax())
+            for series in (source, selected)
+        ]
+
+    assert run(fpd) == run(pd) == [(64, 64, "r64", "r64"), (1, 1, "r129", "r129")]
