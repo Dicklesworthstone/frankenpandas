@@ -13524,6 +13524,108 @@ fn series_filter_verdict(py: Python<'_>, result: &Bound<'_, PyAny>) -> PyResult<
     })
 }
 
+/// Validate nth's missing-value policy before interpreting a list or slice:
+/// pandas permits dropping missing rows only for one integer position.
+fn groupby_nth_dropna(n: &Bound<'_, PyAny>, dropna: Option<&str>) -> PyResult<Option<bool>> {
+    let Some(dropna) = dropna.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let type_name = n.get_type().name()?.to_string();
+    if matches!(type_name.as_str(), "bool" | "bool_") || n.extract::<i64>().is_err() {
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+            "dropna option only supported for an integer argument",
+        ));
+    }
+    match dropna {
+        "any" => Ok(Some(true)),
+        "all" => Ok(Some(false)),
+        value => Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            "For a DataFrame or Series groupby.nth, dropna must be either None, 'any' or 'all', (was passed {value})."
+        ))),
+    }
+}
+
+/// Select a position after excluding missing rows, using the selected
+/// object's columns and each column's authoritative missing-value mask.
+/// A computed NaN in a nullable float is a value, unlike an extension NA.
+fn groupby_nth_nonmissing_rows(
+    index: &Index,
+    columns: &[&Column],
+    groups: &[(IndexLabel, Vec<usize>)],
+    n: i64,
+    drop_any: bool,
+) -> PyResult<Vec<usize>> {
+    let mut included = vec![drop_any; index.len()];
+    for column in columns {
+        let missing = column.isna().map_err(column_error_to_py)?;
+        let update = |keep: &mut bool, missing: bool| {
+            *keep = if drop_any {
+                *keep && !missing
+            } else {
+                *keep || !missing
+            };
+        };
+        if let Some(mask) = missing.as_bool_slice() {
+            for (keep, &missing) in included.iter_mut().zip(mask) {
+                update(keep, missing);
+            }
+        } else {
+            // Sparse isna results retain their sparse boolean dtype. Read
+            // their logical values without requiring a contiguous buffer.
+            for (keep, missing) in included.iter_mut().zip(missing.values()) {
+                let Scalar::Bool(missing) = missing else {
+                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                        "groupby.nth received a non-boolean missing-value mask",
+                    ));
+                };
+                update(keep, *missing);
+            }
+        }
+    }
+    // pandas 2.2 regroups the reduced object by its original labels. If
+    // only some occurrences of a repeated label survive, that regrouping
+    // has a different length and raises instead of picking arbitrary rows.
+    if index.has_duplicates() {
+        let mut seen: FxHashMap<&IndexLabel, (bool, bool)> = FxHashMap::default();
+        for (label, &keep) in index.labels().iter().zip(&included) {
+            let state = seen.entry(label).or_default();
+            state.0 |= keep;
+            state.1 |= !keep;
+            if state.0 && state.1 {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                    "Grouper and axis must be same length",
+                ));
+            }
+        }
+    }
+    let mut rows = Vec::with_capacity(groups.len());
+    for (_, positions) in groups {
+        let mut kept = positions.iter().copied().filter(|&row| included[row]);
+        let row = if n < 0 {
+            usize::try_from(n.unsigned_abs() - 1)
+                .ok()
+                .and_then(|offset| kept.rev().nth(offset))
+        } else {
+            usize::try_from(n).ok().and_then(|offset| kept.nth(offset))
+        };
+        if let Some(row) = row {
+            rows.push(row);
+        }
+    }
+    rows.sort_unstable();
+    Ok(rows)
+}
+
+/// A filter with dropna=False retains every input row. Rejected rows use
+/// absent positions so each column supplies its own missing representation.
+fn groupby_filter_positions(len: usize, kept: &[usize]) -> Vec<Option<usize>> {
+    let mut positions = vec![None; len];
+    for &row in kept {
+        positions[row] = Some(row);
+    }
+    positions
+}
+
 /// `slice(start, stop)` with numpy int64 bounds, as pandas' searched slices
 /// come back (`slice(np.int64(0), np.int64(2), None)`).
 fn numpy_slice(py: Python<'_>, start: usize, stop: usize) -> PyResult<Py<PyAny>> {
@@ -81832,6 +81934,34 @@ pub struct PyGroupBy {
 }
 
 impl PyGroupBy {
+    /// Row filters act on the selected object, including in-axis grouping
+    /// columns only when there is no selection. Keys supplied as arrays or
+    /// index levels are implementation columns and never reach the result.
+    fn filtration_frame(&self) -> PyResult<DataFrame> {
+        let columns: Vec<&str> = match &self.selection {
+            Some(selection) => selection.iter().map(String::as_str).collect(),
+            None => self
+                .df
+                .column_names()
+                .into_iter()
+                .map(String::as_str)
+                .filter(|column| {
+                    !self.by.iter().zip(&self.key_names).any(|(key, name)| {
+                        key.as_str() == *column && name.as_deref() != Some(key.as_str())
+                    })
+                })
+                .collect(),
+        };
+        let frame = self
+            .df
+            .select_columns(&columns)
+            .map_err(frame_error_to_py)?;
+        match &self.repeated {
+            Some(repeated) => repeated.restore_frame(frame),
+            None => Ok(frame),
+        }
+    }
+
     /// Whether a value column (not a key) holds a missing value in a row
     /// that belongs to a group - pandas' `any(grp.isna().values.any() for _,
     /// grp in self)`, which pct_change's default-fill warning reads.
@@ -84514,31 +84644,43 @@ impl PyGroupBy {
 
     #[pyo3(signature = (func, dropna=true))]
     fn filter(&self, func: &Bound<'_, PyAny>, dropna: Option<bool>) -> PyResult<PyDataFrame> {
-        unsupported_params(
-            "DataFrameGroupBy.filter",
-            &[("dropna", dropna != Some(false))],
-        )?;
         // The kept groups' rows in their original order, as pandas' filter
         // (it concatenated the kept groups in key order; fvsao.30), under
         // a repeated name's columns (47qjv).
-        let restored;
-        let frame = if self.repeated.is_some() {
-            restored = self.restored(self.df.clone())?;
-            &restored
-        } else {
-            &self.df
-        };
+        let frame = self.filtration_frame()?;
+        let groups = self.ordered_groups(true)?;
+        let keys = index_rows(&self.group_key_index(&groups)?);
         let mut kept: Vec<usize> = Vec::new();
-        for (_, positions) in self.ordered_groups(false)? {
+        for ((_, positions), key) in groups.into_iter().zip(keys) {
             let group_df = frame.take_rows(&positions).map_err(frame_error_to_py)?;
-            let res = func.call1((PyDataFrame { inner: group_df },))?;
+            let group = PyDataFrame { inner: group_df }.into_bound_py_any(func.py())?;
+            group.setattr("name", group_key_object(func.py(), &key, true)?)?;
+            let res = func.call1((group,))?;
             if frame_filter_verdict(func.py(), &res)? {
                 kept.extend(positions);
             }
         }
         kept.sort_unstable();
-        let rows = frame.take_rows(&kept).map_err(frame_error_to_py)?;
-        Ok(PyDataFrame { inner: rows })
+        if dropna == Some(true) {
+            return Ok(PyDataFrame {
+                inner: frame.take_rows(&kept).map_err(frame_error_to_py)?,
+            });
+        }
+        let positions = groupby_filter_positions(frame.len(), &kept);
+        let columns = (0..frame.num_columns())
+            .map(|position| {
+                let column = frame.column_at(position).ok_or_else(|| {
+                    PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                        "group filter column position missing",
+                    )
+                })?;
+                fp_frame::reindex_column_with_invented_gaps(column, &positions)
+                    .map_err(frame_error_to_py)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyDataFrame {
+            inner: frame.with_columns_at_positions(columns),
+        })
     }
 
     #[getter]
@@ -84588,7 +84730,29 @@ impl PyGroupBy {
     /// included (it dropped the key column).
     #[pyo3(signature = (n, dropna=None))]
     fn nth(&self, n: &Bound<'_, PyAny>, dropna: Option<&str>) -> PyResult<PyDataFrame> {
-        unsupported_params("DataFrameGroupBy.nth", &[("dropna", dropna.is_none())])?;
+        let drop_any = groupby_nth_dropna(n, dropna)?;
+        let frame = self.filtration_frame()?;
+        if let Some(drop_any) = drop_any {
+            let columns = (0..frame.num_columns())
+                .map(|position| {
+                    frame.column_at(position).ok_or_else(|| {
+                        PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                            "group selection column position missing",
+                        )
+                    })
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let rows = groupby_nth_nonmissing_rows(
+                frame.index(),
+                &columns,
+                &self.ordered_groups(false)?,
+                n.extract()?,
+                drop_any,
+            )?;
+            return Ok(PyDataFrame {
+                inner: frame.take_rows(&rows).map_err(frame_error_to_py)?,
+            });
+        }
         let wanted: Vec<i64> = match n.extract::<i64>() {
             Ok(n) => vec![n],
             Err(_) => n.extract::<Vec<i64>>()?,
@@ -84626,29 +84790,8 @@ impl PyGroupBy {
                 rows
             }
         };
-        // A key the caller passed as an array rides in the frame as a key
-        // column of its own; it is not a column of the result.
-        let own_keys: Vec<&str> = self
-            .by
-            .iter()
-            .zip(&self.key_names)
-            .filter(|(column, name)| name.as_deref() != Some(column))
-            .map(|(column, _)| column.as_str())
-            .collect();
-        let kept: Vec<&str> = self
-            .df
-            .column_names()
-            .into_iter()
-            .map(String::as_str)
-            .filter(|column| !own_keys.contains(column))
-            .collect();
-        let inner = self
-            .df
-            .take_rows(&rows)
-            .and_then(|frame| frame.select_columns(&kept))
-            .map_err(frame_error_to_py)?;
         Ok(PyDataFrame {
-            inner: self.restored(inner)?,
+            inner: frame.take_rows(&rows).map_err(frame_error_to_py)?,
         })
     }
 
@@ -87160,25 +87303,34 @@ impl PySeriesGroupBy {
 
     #[pyo3(signature = (func, dropna=true))]
     fn filter(&self, func: &Bound<'_, PyAny>, dropna: Option<bool>) -> PyResult<PySeries> {
-        unsupported_params("SeriesGroupBy.filter", &[("dropna", dropna != Some(false))])?;
         // The kept groups' rows in their original order, as pandas' filter
         // (it concatenated the kept groups in key order; fvsao.30).
-        let mut kept: Vec<i64> = Vec::new();
-        for (_, positions) in self.ordered_groups(false)? {
+        let mut kept: Vec<usize> = Vec::new();
+        for (_, positions) in self.ordered_groups(true)? {
             let res = func.call1((PySeries {
                 inner: self.group_rows(&positions)?,
             },))?;
             if series_filter_verdict(func.py(), &res)? {
-                kept.extend(
-                    positions
-                        .iter()
-                        .map(|&position| i64::try_from(position).unwrap_or(i64::MAX)),
-                );
+                kept.extend(positions);
             }
         }
         kept.sort_unstable();
-        let rows = self.series.take(&kept).map_err(frame_error_to_py)?;
-        Ok(PySeries { inner: rows })
+        if dropna == Some(true) {
+            return Ok(PySeries {
+                inner: self.group_rows(&kept)?,
+            });
+        }
+        let positions = groupby_filter_positions(self.series.len(), &kept);
+        let column = fp_frame::reindex_column_with_invented_gaps(self.series.column(), &positions)
+            .map_err(frame_error_to_py)?;
+        Ok(PySeries {
+            inner: Series::new(
+                self.series.name().clone(),
+                self.series.index().clone(),
+                column,
+            )
+            .map_err(frame_error_to_py)?,
+        })
     }
 
     #[getter]
@@ -87318,7 +87470,18 @@ impl PySeriesGroupBy {
     /// order with its index (a list raised TypeError; br-frankenpandas-qgd75).
     #[pyo3(signature = (n, dropna=None))]
     fn nth(&self, n: &Bound<'_, PyAny>, dropna: Option<&str>) -> PyResult<PySeries> {
-        unsupported_params("SeriesGroupBy.nth", &[("dropna", dropna.is_none())])?;
+        if let Some(drop_any) = groupby_nth_dropna(n, dropna)? {
+            let rows = groupby_nth_nonmissing_rows(
+                self.series.index(),
+                &[self.series.column()],
+                &self.ordered_groups(false)?,
+                n.extract()?,
+                drop_any,
+            )?;
+            return Ok(PySeries {
+                inner: self.group_rows(&rows)?,
+            });
+        }
         if let Ok(n) = n.extract::<i64>() {
             let res = self.grouped()?.nth(n).map_err(frame_error_to_py)?;
             return Ok(PySeries { inner: res });
