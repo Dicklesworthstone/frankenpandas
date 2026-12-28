@@ -63,5 +63,5 @@ rustdoc-args = ["--cfg", "docsrs"]
 targets = ["x86_64-unknown-linux-gnu"]
 
 [dev-dependencies]
-mimalloc = "0.1"
+mimalloc = "3.7"
 sha2 = "0.11.0"
